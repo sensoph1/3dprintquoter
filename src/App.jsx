@@ -24,6 +24,7 @@ import FreshStartPrompt from './components/FreshStartPrompt';
 
 import { supabase } from './supabaseClient';
 import generateUniqueId from './utils/idGenerator';
+import { getJobPlates, getTotalJobHours } from './utils/plateUtils';
 
 const ensureNumber = (value, defaultValue = 0) => {
   const num = parseFloat(value);
@@ -240,27 +241,31 @@ const App = () => {
     settings: { name: 'Settings', icon: SettingsIcon },
   };
 
-  const getDefaultJob = (library) => ({
-    name: "",
-    category: "",
-    qty: 1,
-    hours: 0,
-    laborMinutes: 0,
-    extraCosts: 0,
-    extras: [],
-    infill: "15%",
-    walls: "3",
-    layerHeight: "0.2mm",
-    notes: "",
-    materials: [{ filamentId: 1, grams: 0 }],
-    selectedPrinterId: 1,
-    overrideShopHourlyRate: ensureNumber(library.shopHourlyRate, 0),
-    materialCostMultiplier: 2,
-    profitMargin: 20,
-    rounding: ensureNumber(library.rounding, 1),
-    requestId: null,
-    landedPrice: null
-  });
+  const getDefaultJob = (library) => {
+    const defaultFilamentId = library.filaments?.[0]?.id || 1;
+    return {
+      name: "",
+      category: "",
+      qty: 1,
+      hours: 0,
+      laborMinutes: 0,
+      extraCosts: 0,
+      extras: [],
+      infill: "15%",
+      walls: "3",
+      layerHeight: "0.2mm",
+      notes: "",
+      materials: [{ filamentId: defaultFilamentId, grams: 0 }],
+      plates: [{ name: "Plate 1", hours: 0, materials: [{ filamentId: defaultFilamentId, grams: 0 }] }],
+      selectedPrinterId: 1,
+      overrideShopHourlyRate: ensureNumber(library.shopHourlyRate, 0),
+      materialCostMultiplier: 2,
+      profitMargin: 20,
+      rounding: ensureNumber(library.rounding, 1),
+      requestId: null,
+      landedPrice: null
+    };
+  };
 
   const [job, setJob] = useState(() => getDefaultJob(library));
 
@@ -441,19 +446,24 @@ const App = () => {
     setSession(null);
   };
 
-  const matCost = job.materials.reduce((sum, m) => {
-    const f = library.filaments.find(x => x.id === parseInt(m.filamentId)) || { price: 0, grams: 1 }; // Default filament if not found
-    return sum + (ensureNumber(m.grams) * (ensureNumber(f.price) / Math.max(1, ensureNumber(f.grams))));
+  const jobPlates = getJobPlates(job);
+  const jobHours = getTotalJobHours(job);
+
+  const matCost = jobPlates.reduce((total, plate) => {
+    return total + (plate.materials || []).reduce((sum, m) => {
+      const f = library.filaments.find(x => String(x.id) === String(m.filamentId)) || { price: 0, grams: 1 }; // Default filament if not found
+      return sum + (ensureNumber(m.grams) * (ensureNumber(f.price) / Math.max(1, ensureNumber(f.grams))));
+    }, 0);
   }, 0);
 
   const selectedPrinter = library.printers.find(p => p.id === job.selectedPrinterId);
   const printer = selectedPrinter || { watts: 0, cost: 0, hoursOfLife: 1 }; // Default printer if not found, hoursOfLife defaults to 1 to prevent division by zero
 
-  const energy = (ensureNumber(job.hours) * (ensureNumber(printer.watts) / 1000)) * ensureNumber(library.kwhRate);
+  const energy = (jobHours * (ensureNumber(printer.watts) / 1000)) * ensureNumber(library.kwhRate);
   const labor = (ensureNumber(job.laborMinutes) / 60) * ensureNumber(library.laborRate);
   
   const hourlyAmortization = (ensureNumber(printer.cost) / Math.max(1, ensureNumber(printer.hoursOfLife)));
-  const depreciationCost = hourlyAmortization * ensureNumber(job.hours);
+  const depreciationCost = hourlyAmortization * jobHours;
 
   const extrasItemCost = (job.extras || []).reduce((sum, ex) => {
     const item = (library.inventory || []).find(i => String(i.id) === String(ex.itemId));
@@ -468,7 +478,7 @@ const App = () => {
   const costPerItem = baseCost / qty;
 
   const unroundedPriceByProfitMargin = costPerItem / Math.max(0.01, (1 - (ensureNumber(job.profitMargin) / 100)));
-  const unroundedPriceByHourlyRate = (ensureNumber(job.hours) * ensureNumber(job.overrideShopHourlyRate)) / qty;
+  const unroundedPriceByHourlyRate = (jobHours * ensureNumber(job.overrideShopHourlyRate)) / qty;
   const unroundedPriceByMaterialMultiplier = (matCost * ensureNumber(job.materialCostMultiplier)) / qty;
   const materialCostPerItemAdvanced = (matCost * ensureNumber(job.materialCostMultiplier)) / qty;
 
@@ -529,14 +539,24 @@ const App = () => {
 
     let updatedLibrary = { ...library, nextQuoteNo: library.nextQuoteNo + 1 };
 
-    // If this was a re-evaluation from inventory, prompt to update inventory price
+    // If this was a re-evaluation or estimate from inventory, prompt to update inventory item
     if (reEvaluatePartId) {
       const part = library.printedParts.find(p => p.id === reEvaluatePartId);
-      if (part && window.confirm(`Update inventory price for "${part.name}" to $${finalPrice.toFixed(2)}?`)) {
+      if (part && window.confirm(`Update "${part.name}" in inventory with the new price ($${finalPrice.toFixed(2)}) and print details?`)) {
         updatedLibrary = {
           ...updatedLibrary,
           printedParts: library.printedParts.map(p =>
-            p.id === reEvaluatePartId ? { ...p, sellingPrice: finalPrice } : p
+            p.id === reEvaluatePartId
+              ? {
+                  ...p,
+                  sellingPrice: finalPrice,
+                  unitPrice: finalPrice,
+                  costPerItem: stats.costPerItem,
+                  category: job.category || p.category || "",
+                  estimateId: newEntry.id,
+                  details: { ...job }
+                }
+              : p
           )
         };
       }
@@ -618,13 +638,24 @@ const App = () => {
   };
 
   const handleReEvaluate = (part) => {
-    if (part.details) {
-      setJob(part.details);
-      setReEvaluatePartId(part.id);
-      setActiveTab('calculator');
-    } else {
-      showToast("No original job data available for this item");
-    }
+    const baseJob = getDefaultJob(library);
+    const nextJob = part.details
+      ? {
+          ...baseJob,
+          ...part.details,
+          name: part.name || part.details.name || '',
+          category: part.category || part.details.category || '',
+        }
+      : {
+          ...baseJob,
+          name: part.name || '',
+          category: part.category || '',
+          landedPrice: part.sellingPrice ?? part.unitPrice ?? null,
+        };
+    setEditingJobId(null);
+    setJob(nextJob);
+    setReEvaluatePartId(part.id);
+    setActiveTab('calculator');
   };
 
   // Show loading state

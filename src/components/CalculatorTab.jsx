@@ -2,21 +2,94 @@ import React, { useState } from 'react';
 import { Calculator, FileText } from 'lucide-react';
 import ComboBox from './ComboBox';
 import Tooltip from './Tooltip';
+import { getJobPlates, getTotalJobHours } from '../utils/plateUtils';
 
 const CalculatorTab = ({ job, setJob, library, stats, requests = [] }) => {
   const [costView, setCostView] = useState('total');
   const update = (field, val) => setJob({ ...job, [field]: val });
   
-  const updateMat = (index, field, val) => {
-    const newMats = [...job.materials];
-    newMats[index][field] = val;
-    setJob({ ...job, materials: newMats });
-  };
-
   const updateExtra = (index, field, val) => {
     const newExtras = [...(job.extras || [])];
     newExtras[index] = { ...newExtras[index], [field]: val };
     setJob({ ...job, extras: newExtras });
+  };
+
+  const defaultFilamentId = library.filaments[0]?.id || 1;
+  const jobPlates = getJobPlates(job, defaultFilamentId);
+  const totalJobHours = getTotalJobHours(job);
+  const isMultiPlate = jobPlates.length > 1;
+
+  const updatePlates = (newPlates) => {
+    const flatMaterials = newPlates.flatMap(p => p.materials || []);
+    const hasPlateHours = newPlates.some(p => p.hours !== undefined);
+    const totalHours = hasPlateHours
+      ? newPlates.reduce((sum, p) => sum + (parseFloat(p.hours) || 0), 0)
+      : (parseFloat(job.hours) || 0);
+    setJob({ ...job, plates: newPlates, materials: flatMaterials, hours: totalHours });
+  };
+
+  const handleSinglePlateHoursChange = (hoursVal) => {
+    const updatedPlates = jobPlates.map((plate, idx) =>
+      idx === 0 ? { ...plate, hours: hoursVal } : plate
+    );
+    setJob({ ...job, hours: hoursVal, plates: updatedPlates });
+  };
+
+  const updatePlateHours = (plateIndex, hoursVal) => {
+    const newPlates = jobPlates.map((plate, pIdx) => ({
+      ...plate,
+      hours: pIdx === plateIndex ? hoursVal : (plate.hours ?? 0)
+    }));
+    updatePlates(newPlates);
+  };
+
+  const updatePlateMat = (plateIndex, matIndex, field, val) => {
+    const newPlates = jobPlates.map((plate, pIdx) => {
+      if (pIdx !== plateIndex) return plate;
+      const newMats = (plate.materials || []).map((mat, mIdx) =>
+        mIdx === matIndex ? { ...mat, [field]: val } : mat
+      );
+      return { ...plate, materials: newMats };
+    });
+    updatePlates(newPlates);
+  };
+
+  const addPlateFilament = (plateIndex) => {
+    const newPlates = jobPlates.map((plate, pIdx) =>
+      pIdx === plateIndex
+        ? { ...plate, materials: [...(plate.materials || []), { filamentId: defaultFilamentId, grams: 0 }] }
+        : plate
+    );
+    updatePlates(newPlates);
+  };
+
+  const removePlateFilament = (plateIndex, matIndex) => {
+    const newPlates = jobPlates.map((plate, pIdx) => {
+      if (pIdx !== plateIndex) return plate;
+      const newMats = [...(plate.materials || [])];
+      newMats.splice(matIndex, 1);
+      return { ...plate, materials: newMats };
+    });
+    updatePlates(newPlates);
+  };
+
+  const addPlate = () => {
+    const normalizedExisting = jobPlates.map((plate, idx) => ({
+      ...plate,
+      hours: plate.hours ?? (idx === 0 ? (parseFloat(job.hours) || 0) : 0)
+    }));
+    updatePlates([
+      ...normalizedExisting,
+      { name: `Plate ${normalizedExisting.length + 1}`, hours: 0, materials: [{ filamentId: defaultFilamentId, grams: 0 }] }
+    ]);
+  };
+
+  const removePlate = (plateIndex) => {
+    if (jobPlates.length <= 1) return;
+    const newPlates = jobPlates
+      .filter((_, idx) => idx !== plateIndex)
+      .map((plate, idx) => ({ ...plate, name: `Plate ${idx + 1}` }));
+    updatePlates(newPlates);
   };
 
   const inventoryItems = library.inventory || [];
@@ -59,10 +132,14 @@ const CalculatorTab = ({ job, setJob, library, stats, requests = [] }) => {
           </div>
 
           <div>
-            <Tooltip text="The estimated time your 3D printer will be actively printing this job, in hours.">
-              <label>Print Time (Hours)</label>
+            <Tooltip text={isMultiPlate ? "Total print time automatically summed from each plate below." : "The estimated time your 3D printer will be actively printing this job, in hours."}>
+              <label>{isMultiPlate ? "Total Print Time (Hrs)" : "Print Time (Hours)"}</label>
             </Tooltip>
-            <input type="number" className="w-full shadow-sm" value={job.hours} onChange={(e) => update('hours', parseFloat(e.target.value) || 0)} />
+            {isMultiPlate ? (
+              <input type="number" readOnly className="w-full shadow-sm opacity-70 cursor-not-allowed" value={totalJobHours} />
+            ) : (
+              <input type="number" className="w-full shadow-sm" value={job.hours} onChange={(e) => handleSinglePlateHoursChange(parseFloat(e.target.value) || 0)} />
+            )}
           </div>
 
           <div>
@@ -75,46 +152,103 @@ const CalculatorTab = ({ job, setJob, library, stats, requests = [] }) => {
 
         <hr className="my-8 border-slate-100" />
 
-        {job.materials.map((mat, index) => (
-          <div key={index} className="grid grid-cols-2 gap-x-6 gap-y-4 mb-4">
-            <div>
-              <label>Select Filament</label>
-              <ComboBox
-                items={library.filaments}
-                value={mat.filamentId}
-                onChange={(value) => updateMat(index, 'filamentId', value)}
-                placeholder="Search for a filament..."
-              />
-            </div>
-            <div className="flex items-end">
-              <div className="flex-grow">
-                <label>Usage (Grams)</label>
-                <input type="number" className="w-full shadow-sm" value={mat.grams} onChange={(e) => updateMat(index, 'grams', parseFloat(e.target.value) || 0)} />
-              </div>
-              {job.materials.length > 1 && (
+        <div className="space-y-4">
+          {jobPlates.map((plate, plateIndex) => {
+            const plateMats = plate.materials || [];
+            const plateGrams = plateMats.reduce((sum, m) => sum + (parseFloat(m.grams) || 0), 0);
+            const plateHours = parseFloat(plate.hours) || 0;
+            return (
+              <div
+                key={plateIndex}
+                className={isMultiPlate ? 'p-5 bg-slate-50/70 rounded-2xl border border-slate-100 space-y-4' : 'space-y-4'}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-600">
+                      Plate {plateIndex + 1}
+                    </span>
+                    {(plateGrams > 0 || (isMultiPlate && plateHours > 0)) && (
+                      <span className="text-[10px] font-bold text-slate-400">
+                        ({isMultiPlate ? `${plateHours} hrs • ` : ''}{plateGrams}g)
+                      </span>
+                    )}
+                  </div>
+                  {isMultiPlate && (
+                    <button
+                      type="button"
+                      onClick={() => removePlate(plateIndex)}
+                      className="text-xs font-bold text-red-500 hover:bg-red-100 px-3 py-1 rounded-lg transition-all"
+                    >
+                      Remove Plate
+                    </button>
+                  )}
+                </div>
+
+                {isMultiPlate && (
+                  <div>
+                    <Tooltip text="Estimated print time in hours for this plate.">
+                      <label>Plate {plateIndex + 1} Print Time (Hours)</label>
+                    </Tooltip>
+                    <input
+                      type="number"
+                      className="w-full shadow-sm"
+                      value={plate.hours ?? 0}
+                      onChange={(e) => updatePlateHours(plateIndex, parseFloat(e.target.value) || 0)}
+                    />
+                  </div>
+                )}
+
+                {plateMats.map((mat, matIndex) => (
+                  <div key={matIndex} className="grid grid-cols-2 gap-x-6 gap-y-4">
+                    <div>
+                      <label>Select Filament</label>
+                      <ComboBox
+                        items={library.filaments}
+                        value={mat.filamentId}
+                        onChange={(value) => updatePlateMat(plateIndex, matIndex, 'filamentId', value)}
+                        placeholder="Search for a filament..."
+                      />
+                    </div>
+                    <div className="flex items-end">
+                      <div className="flex-grow">
+                        <label>Usage (Grams)</label>
+                        <input
+                          type="number"
+                          className="w-full shadow-sm"
+                          value={mat.grams}
+                          onChange={(e) => updatePlateMat(plateIndex, matIndex, 'grams', parseFloat(e.target.value) || 0)}
+                        />
+                      </div>
+                      {plateMats.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removePlateFilament(plateIndex, matIndex)}
+                          className="ml-2 mb-1 px-3 py-2 text-red-500 hover:bg-red-100 rounded-lg"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
                 <button
-                  onClick={() => {
-                    const newMats = [...job.materials];
-                    newMats.splice(index, 1);
-                    setJob({ ...job, materials: newMats });
-                  }}
-                  className="ml-2 mb-1 px-3 py-2 text-red-500 hover:bg-red-100 rounded-lg"
+                  type="button"
+                  onClick={() => addPlateFilament(plateIndex)}
+                  className="w-full py-3 bg-blue-50 text-blue-600 rounded-xl font-bold text-sm hover:bg-blue-100 transition-all"
                 >
-                  Remove
+                  + Add another filament
                 </button>
-              )}
-            </div>
-          </div>
-        ))}
-        <div>
+              </div>
+            );
+          })}
+
           <button
-            onClick={() => {
-              const newMats = [...job.materials, { filamentId: library.filaments[0].id, grams: 0 }];
-              setJob({ ...job, materials: newMats });
-            }}
-            className="w-full py-3 bg-blue-50 text-blue-600 rounded-xl font-bold text-sm hover:bg-blue-100 transition-all"
+            type="button"
+            onClick={addPlate}
+            className="w-full py-3 bg-slate-100 text-slate-700 rounded-xl font-bold text-sm hover:bg-slate-200 transition-all"
           >
-            + Add another filament
+            + Add another plate
           </button>
         </div>
       </div>

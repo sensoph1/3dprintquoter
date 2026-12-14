@@ -148,7 +148,7 @@ const QuoteHistoryTab = ({ history, saveToDisk, library, handleJobLoad, handleAd
                     <td className="p-6">
                       <div className="font-bold text-slate-700">{item.name}</div>
                       <div className="text-[10px] text-slate-400 uppercase font-black tracking-widest flex items-center gap-2 flex-wrap">
-                        {item.details?.qty} Units • {item.details?.hours} Hrs
+                        {item.details?.qty} Units • {item.details?.hours} Hrs{item.details?.plates?.length > 1 ? ` • ${item.details.plates.length} Plates` : ''}
                         {item.eventId && getEventName(item.eventId) && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-600 rounded-full text-[9px]">
                             <Calendar size={10} /> {getEventName(item.eventId)}
