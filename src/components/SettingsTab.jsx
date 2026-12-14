@@ -4,6 +4,7 @@ import Tooltip from './Tooltip';
 import Accordion from './Accordion';
 import SquareIntegration from './SquareIntegration';
 import AnnualSummaryModal from './AnnualSummaryModal';
+import CategoryManager from './CategoryManager';
 import { supabase } from '../supabaseClient';
 import {
   downloadCSV,
@@ -224,79 +225,6 @@ const HardwareFleet = ({ library, saveToDisk }) => {
   );
 }
 
-const CategoryManager = ({ library, saveToDisk }) => {
-  const [newCategory, setNewCategory] = useState('');
-  const thresholds = library.categoryThresholds || {};
-
-  const handleAdd = () => {
-    if (!newCategory.trim()) return;
-    const categories = library.categories || [];
-    if (categories.includes(newCategory.trim())) return;
-    saveToDisk({ ...library, categories: [...categories, newCategory.trim()] });
-    setNewCategory('');
-  };
-
-  const handleDelete = (cat) => {
-    const categories = library.categories || [];
-    const newThresholds = { ...thresholds };
-    delete newThresholds[cat];
-    saveToDisk({ ...library, categories: categories.filter(c => c !== cat), categoryThresholds: newThresholds });
-  };
-
-  const updateThreshold = (cat, value) => {
-    const val = parseInt(value) || 0;
-    saveToDisk({ ...library, categoryThresholds: { ...thresholds, [cat]: val } });
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-blue-600 bg-blue-50 w-fit px-3 py-1 rounded-full">
-        <Tag size={12} /> Project Categories
-      </div>
-
-      <div className="flex gap-3">
-        <input
-          placeholder="New category name..."
-          value={newCategory}
-          onChange={(e) => setNewCategory(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleAdd()}
-          className="flex-1 px-5 py-4 bg-slate-50 border border-slate-100 rounded-2xl outline-none font-bold text-sm"
-        />
-        <button onClick={handleAdd} className="px-6 bg-slate-900 text-white rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-800 transition-all">
-          Add
-        </button>
-      </div>
-
-      <div className="space-y-2">
-        {(library.categories || []).map((cat, index) => (
-          <div key={index} className="flex items-center gap-3 px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl">
-            <span className="font-bold text-sm text-slate-700 flex-1">{cat}</span>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] text-slate-400 font-bold uppercase">Low at</span>
-              <input
-                type="number"
-                min="0"
-                value={thresholds[cat] ?? 3}
-                onChange={(e) => updateThreshold(cat, e.target.value)}
-                className="w-16 px-3 py-1 bg-white rounded-lg border text-sm font-bold text-center"
-              />
-            </div>
-            <button
-              onClick={() => handleDelete(cat)}
-              className="p-1 text-slate-400 hover:text-red-500 transition-colors"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        ))}
-        {(!library.categories || library.categories.length === 0) && (
-          <p className="text-sm text-slate-400 italic">No categories yet. Add one above.</p>
-        )}
-      </div>
-    </div>
-  );
-};
-
 const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgradeClick }) => {
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [resetConfirmText, setResetConfirmText] = useState('');
@@ -309,6 +237,7 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
     events: true,
     sales: true,
     subscriptions: true,
+    expenses: true,
     categories: true,
   });
   const [restoreStatus, setRestoreStatus] = useState(null); // null | 'success' | 'error'
@@ -378,6 +307,9 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
     if (deleteSelections.subscriptions) {
       newLibrary.subscriptions = [];
     }
+    if (deleteSelections.expenses) {
+      newLibrary.expenses = [];
+    }
     if (deleteSelections.categories) {
       newLibrary.categories = ["Client Work", "Prototypes", "Personal"];
     }
@@ -394,6 +326,7 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
       events: true,
       sales: true,
       subscriptions: true,
+      expenses: true,
       categories: true,
     });
   };
@@ -494,7 +427,7 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
         </Accordion>
 
         <Accordion title="Categories">
-          <CategoryManager library={library} saveToDisk={saveToDisk} />
+          <CategoryManager library={library} history={history} saveToDisk={saveToDisk} />
         </Accordion>
 
         <Accordion title="Hardware Fleet">
@@ -655,7 +588,7 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
               <div className="flex items-center justify-between mb-1">
                 <button
                   onClick={() => {
-                    const allSelected = selectedCount === 9;
+                    const allSelected = selectedCount === 10;
                     setDeleteSelections({
                       quotes: !allSelected,
                       materials: !allSelected,
@@ -665,12 +598,13 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
                       events: !allSelected,
                       sales: !allSelected,
                       subscriptions: !allSelected,
+                      expenses: !allSelected,
                       categories: !allSelected,
                     });
                   }}
                   className="text-[10px] font-bold text-slate-400 hover:text-slate-600 uppercase tracking-wide"
                 >
-                  {selectedCount === 9 ? 'Deselect All' : 'Select All'}
+                  {selectedCount === 10 ? 'Deselect All' : 'Select All'}
                 </button>
                 <span className="text-[10px] text-slate-400">{selectedCount} selected</span>
               </div>
@@ -680,10 +614,11 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
                   { key: 'materials', label: 'Materials', count: library.filaments?.length || 0 },
                   { key: 'printers', label: 'Printers', count: library.printers?.length || 0 },
                   { key: 'inventory', label: 'Printed Parts', count: library.printedParts?.length || 0 },
-                  { key: 'consumables', label: 'Consumables', count: library.inventory?.length || 0 },
+                  { key: 'consumables', label: 'Supplies', count: library.inventory?.length || 0 },
                   { key: 'events', label: 'Events', count: library.events?.length || 0 },
                   { key: 'sales', label: 'Sales', count: library.sales?.length || 0 },
                   { key: 'subscriptions', label: 'Subscriptions', count: library.subscriptions?.length || 0 },
+                  { key: 'expenses', label: 'Expenses', count: library.expenses?.length || 0 },
                   { key: 'categories', label: 'Categories', count: library.categories?.length || 0 },
                 ].map(({ key, label, count }) => (
                   <label

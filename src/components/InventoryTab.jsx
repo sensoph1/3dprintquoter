@@ -1,19 +1,34 @@
 import React, { useState, useRef } from 'react';
 import {
   Minus, Plus, Trash2, Box, AlertTriangle, RefreshCw,
-  Upload, Check, X, Calculator
+  Upload, Check, X, Calculator, Tag, Search,
+  ChevronDown, ChevronRight, GripVertical, ArrowUp, ArrowDown, ChevronsUpDown,
+  CheckSquare
 } from 'lucide-react';
+import CategoryManager from './CategoryManager';
 import generateUniqueId from '../utils/idGenerator';
 import {
   IMPORT_COLUMN_OPTIONS,
   parseInventoryImport
 } from '../utils/inventoryImport';
 
-const InventoryTab = ({ library, saveToDisk, handleReEvaluate }) => {
+const InventoryTab = ({ library, history = [], saveToDisk, handleReEvaluate }) => {
   const printedParts = library.printedParts || [];
   const categories = library.categories || [];
   const defaultFilamentId = library.filaments?.[0]?.id || 1;
   const defaultPrinterId = library.printers?.[0]?.id || 1;
+
+  // Category modal, grouping & mass delete state
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [collapsedCategories, setCollapsedCategories] = useState({});
+  const [draggedCategory, setDraggedCategory] = useState(null);
+  const [dragOverCategory, setDragOverCategory] = useState(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [highlightedId, setHighlightedId] = useState(null);
+  const [sortConfig, setSortConfig] = useState({ field: 'name', direction: 'asc' });
+  const highlightTimerRef = useRef(null);
 
   // Quick Add state
   const [showQuickAdd, setShowQuickAdd] = useState(false);
@@ -287,13 +302,231 @@ const InventoryTab = ({ library, saveToDisk, handleReEvaluate }) => {
     return 3; // default
   };
 
-  const isLowStock = (part) => part.qty <= getThreshold(part);
+  const isLowStock = (part) => {
+    const threshold = getThreshold(part);
+    return threshold > 0 && part.qty <= threshold;
+  };
 
-  const isCritical = (part) => part.qty === 0;
+  const isCritical = (part) => getThreshold(part) > 0 && part.qty === 0;
 
   const lowStockParts = printedParts.filter(p => isLowStock(p));
-  const lowStockConsumables = (library.inventory || []).filter(i => i.qty < (i.lowStockThreshold || 10));
-  const totalLowStock = lowStockParts.length + lowStockConsumables.length;
+
+  const UNCATEGORIZED_KEY = '__uncategorized__';
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const filteredParts = printedParts.filter(p =>
+    !normalizedSearch ||
+    p.name?.toLowerCase().includes(normalizedSearch) ||
+    (p.category || '').toLowerCase().includes(normalizedSearch)
+  );
+
+  // Group parts by registered category order, then any unregistered categories, then Uncategorized
+  const groupedByKey = new Map();
+  const registeredByLower = new Map(categories.map(c => [c.toLowerCase(), c]));
+
+  filteredParts.forEach(part => {
+    const rawCat = (part.category || '').trim();
+    const key = rawCat ? (registeredByLower.get(rawCat.toLowerCase()) || rawCat) : UNCATEGORIZED_KEY;
+    if (!groupedByKey.has(key)) groupedByKey.set(key, []);
+    groupedByKey.get(key).push(part);
+  });
+
+  const getSellingPrice = (p) => p.sellingPrice ?? p.unitPrice ?? p.priceByProfitMargin ?? 0;
+
+  const sortGroupItems = (items) => {
+    const dir = sortConfig.direction === 'asc' ? 1 : -1;
+    return [...items].sort((a, b) => {
+      let cmp = 0;
+      if (sortConfig.field === 'name') {
+        cmp = (a.name || '').localeCompare(b.name || '');
+      } else if (sortConfig.field === 'sellingPrice') {
+        cmp = getSellingPrice(a) - getSellingPrice(b);
+      } else if (sortConfig.field === 'costPerItem') {
+        cmp = (a.costPerItem || 0) - (b.costPerItem || 0);
+      } else if (sortConfig.field === 'qty') {
+        cmp = (a.qty || 0) - (b.qty || 0);
+      }
+      if (cmp !== 0) return cmp * dir;
+      return (a.name || '').localeCompare(b.name || '');
+    });
+  };
+
+  const toggleSort = (field) => {
+    setSortConfig(prev =>
+      prev.field === field
+        ? { field, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
+        : { field, direction: 'asc' }
+    );
+  };
+
+  const renderSortHeader = (label, field, alignClass = 'text-left') => {
+    const isActive = sortConfig.field === field;
+    return (
+      <th className={`py-3 ${alignClass} whitespace-nowrap`}>
+        <button
+          type="button"
+          onClick={() => toggleSort(field)}
+          className={`inline-flex items-center gap-1 uppercase font-black text-xs transition-colors hover:text-slate-700 ${
+            isActive ? 'text-blue-600' : 'text-slate-400'
+          }`}
+        >
+          <span>{label}</span>
+          {isActive ? (
+            sortConfig.direction === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+          ) : (
+            <ChevronsUpDown size={12} className="opacity-40" />
+          )}
+        </button>
+      </th>
+    );
+  };
+
+  const categoryGroups = [];
+  categories.forEach(cat => {
+    if (groupedByKey.has(cat)) {
+      categoryGroups.push({
+        key: cat,
+        label: cat,
+        isUncategorized: false,
+        items: sortGroupItems(groupedByKey.get(cat)),
+      });
+      groupedByKey.delete(cat);
+    }
+  });
+
+  Array.from(groupedByKey.keys())
+    .filter(k => k !== UNCATEGORIZED_KEY)
+    .forEach(k => {
+      categoryGroups.push({
+        key: k,
+        label: k,
+        isUncategorized: false,
+        items: sortGroupItems(groupedByKey.get(k)),
+      });
+    });
+
+  if (groupedByKey.has(UNCATEGORIZED_KEY)) {
+    categoryGroups.push({
+      key: UNCATEGORIZED_KEY,
+      label: 'Uncategorized',
+      isUncategorized: true,
+      items: sortGroupItems(groupedByKey.get(UNCATEGORIZED_KEY)),
+    });
+  }
+
+  const reorderableKeys = categoryGroups.filter(g => !g.isUncategorized).map(g => g.key);
+  const allCollapsed = categoryGroups.length > 0 && categoryGroups.every(g => collapsedCategories[g.key]);
+
+  const toggleCategory = (key) => {
+    setCollapsedCategories(prev => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleAllCategories = () => {
+    if (allCollapsed) {
+      setCollapsedCategories({});
+    } else {
+      const next = {};
+      categoryGroups.forEach(g => { next[g.key] = true; });
+      setCollapsedCategories(next);
+    }
+  };
+
+  const reorderCategories = (sourceKey, targetKey, position = null) => {
+    if (!sourceKey || !targetKey || sourceKey === targetKey) return;
+    if (sourceKey === UNCATEGORIZED_KEY || targetKey === UNCATEGORIZED_KEY) return;
+
+    const mergedOrder = [...categories];
+    reorderableKeys.forEach(k => {
+      if (!mergedOrder.some(c => c.toLowerCase() === k.toLowerCase())) {
+        mergedOrder.push(k);
+      }
+    });
+
+    const fromIdx = mergedOrder.indexOf(sourceKey);
+    const toIdx = mergedOrder.indexOf(targetKey);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    const next = [...mergedOrder];
+    next.splice(fromIdx, 1);
+    const targetAfterRemoval = next.indexOf(targetKey);
+    const insertAfter = position === 'after' || (position === null && fromIdx < toIdx);
+    const insertIdx = insertAfter ? targetAfterRemoval + 1 : targetAfterRemoval;
+    next.splice(insertIdx, 0, sourceKey);
+
+    saveToDisk({ ...library, categories: next });
+  };
+
+  const moveCategoryByOffset = (catKey, delta) => {
+    const idx = reorderableKeys.indexOf(catKey);
+    const targetIdx = idx + delta;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= reorderableKeys.length) return;
+    reorderCategories(catKey, reorderableKeys[targetIdx], delta > 0 ? 'after' : 'before');
+  };
+
+  const toggleSelectPart = (id) => {
+    setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectCategory = (items) => {
+    const groupIds = items.map(p => p.id);
+    const allSelected = groupIds.every(id => selectedIds.includes(id));
+    if (allSelected) {
+      setSelectedIds(prev => prev.filter(id => !groupIds.includes(id)));
+    } else {
+      setSelectedIds(prev => Array.from(new Set([...prev, ...groupIds])));
+    }
+  };
+
+  const toggleSelectAllVisible = () => {
+    const visibleIds = filteredParts.map(p => p.id);
+    const allVisibleSelected = visibleIds.length > 0 && visibleIds.every(id => selectedIds.includes(id));
+    if (allVisibleSelected) {
+      setSelectedIds(prev => prev.filter(id => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const handleDeleteSelected = () => {
+    if (selectedIds.length === 0) return;
+    if (!window.confirm(`Delete ${selectedIds.length} selected product(s)? This cannot be undone.`)) return;
+    const idSet = new Set(selectedIds);
+    saveToDisk({ ...library, printedParts: printedParts.filter(p => !idSet.has(p.id)) });
+    setSelectedIds([]);
+    setSelectMode(false);
+  };
+
+  const handleDeleteCategoryItems = (group) => {
+    const count = group.items.length;
+    if (count === 0) return;
+    if (!window.confirm(`Delete all ${count} product(s) in "${group.label}"? This cannot be undone.`)) return;
+    const idSet = new Set(group.items.map(p => p.id));
+    saveToDisk({ ...library, printedParts: printedParts.filter(p => !idSet.has(p.id)) });
+    setSelectedIds(prev => prev.filter(id => !idSet.has(id)));
+  };
+
+  const jumpToPart = (part) => {
+    const rawCat = (part.category || '').trim();
+    const groupKey = rawCat ? (registeredByLower.get(rawCat.toLowerCase()) || rawCat) : UNCATEGORIZED_KEY;
+
+    if (normalizedSearch) {
+      const matchesCurrent =
+        part.name?.toLowerCase().includes(normalizedSearch) ||
+        (part.category || '').toLowerCase().includes(normalizedSearch);
+      if (!matchesCurrent) setSearchTerm('');
+    }
+
+    setCollapsedCategories(prev => ({ ...prev, [groupKey]: false }));
+    setHighlightedId(part.id);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => setHighlightedId(null), 2200);
+
+    setTimeout(() => {
+      document.getElementById(`product-row-${part.id}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 50);
+  };
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 duration-700 space-y-8">
@@ -302,17 +535,35 @@ const InventoryTab = ({ library, saveToDisk, handleReEvaluate }) => {
       <div className="flex flex-wrap justify-between items-center gap-4">
         <div>
           <h2 className="text-2xl font-black uppercase tracking-tight text-slate-800 flex items-center gap-3">
-            <Box className="text-blue-600" size={28} /> Inventory
+            <Box className="text-blue-600" size={28} /> Finished Products
           </h2>
-          <p className="text-slate-400 text-[10px] font-bold uppercase tracking-[0.2em] mt-1">Finished products ready for sale</p>
+          <p className="text-slate-400 text-[10px] font-bold uppercase tracking-[0.2em] mt-1">Finished prints ready for sale</p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setShowCategoryManager(!showCategoryManager);
+              if (!showCategoryManager) {
+                setShowQuickAdd(false);
+                setShowBulkImport(false);
+              }
+            }}
+            className={`px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-all ${
+              showCategoryManager ? 'bg-slate-900 text-white shadow-md' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Tag size={14} /> Categories
+          </button>
           <button
             type="button"
             onClick={() => {
               setShowQuickAdd(!showQuickAdd);
-              if (!showQuickAdd) setShowBulkImport(false);
+              if (!showQuickAdd) {
+                setShowBulkImport(false);
+                setShowCategoryManager(false);
+              }
             }}
             className={`px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-all ${
               showQuickAdd ? 'bg-slate-900 text-white shadow-md' : 'bg-blue-50 text-blue-600 hover:bg-blue-100'
@@ -324,7 +575,10 @@ const InventoryTab = ({ library, saveToDisk, handleReEvaluate }) => {
             type="button"
             onClick={() => {
               setShowBulkImport(!showBulkImport);
-              if (!showBulkImport) setShowQuickAdd(false);
+              if (!showBulkImport) {
+                setShowQuickAdd(false);
+                setShowCategoryManager(false);
+              }
             }}
             className={`px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-all ${
               showBulkImport ? 'bg-slate-900 text-white shadow-md' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -334,6 +588,21 @@ const InventoryTab = ({ library, saveToDisk, handleReEvaluate }) => {
           </button>
         </div>
       </div>
+
+      {/* CATEGORY MANAGER PANEL */}
+      {showCategoryManager && (
+        <div className="bg-white rounded-[2rem] p-6 border border-slate-200 shadow-sm space-y-4">
+          <div className="flex justify-between items-center">
+            <h3 className="text-xs font-black uppercase tracking-widest text-slate-800 flex items-center gap-2">
+              <Tag size={14} className="text-blue-600" /> Manage Categories
+            </h3>
+            <button type="button" onClick={() => setShowCategoryManager(false)} className="text-slate-400 hover:text-slate-600">
+              <X size={16} />
+            </button>
+          </div>
+          <CategoryManager library={library} history={history} saveToDisk={saveToDisk} />
+        </div>
+      )}
 
       {/* QUICK ADD PANEL */}
       {showQuickAdd && (
@@ -668,28 +937,26 @@ const InventoryTab = ({ library, saveToDisk, handleReEvaluate }) => {
       )}
 
       {/* LOW STOCK ALERT BANNER */}
-      {totalLowStock > 0 && (
+      {lowStockParts.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
           <AlertTriangle className="text-amber-500 flex-shrink-0 mt-0.5" size={18} />
           <div>
             <div className="font-black text-amber-800 text-sm uppercase tracking-wide">Low Stock Alert</div>
-            <div className="text-sm text-amber-700 mt-1 space-y-0.5">
+            <div className="text-sm text-amber-700 mt-1 space-y-1">
               {lowStockParts.map(p => (
                 <div key={p.id}>
-                  <span className={`font-bold ${isCritical(p) ? 'text-red-600' : ''}`}>
-                    {p.name}
-                  </span>
-                  {' — '}
-                  {isCritical(p) ? 'Out of stock' : `${p.qty} left (low at ${getThreshold(p)})`}
-                </div>
-              ))}
-              {lowStockConsumables.map(i => (
-                <div key={i.id}>
-                  <span className={`font-bold ${i.qty === 0 ? 'text-red-600' : ''}`}>
-                    {i.name}
-                  </span>
-                  {' — '}
-                  {i.qty === 0 ? 'Out of stock' : `${i.qty} left (threshold: ${i.lowStockThreshold || 10})`}
+                  <button
+                    type="button"
+                    onClick={() => jumpToPart(p)}
+                    className="text-left hover:underline focus:outline-none group"
+                    title="Jump to product"
+                  >
+                    <span className={`font-bold ${isCritical(p) ? 'text-red-600' : 'group-hover:text-amber-900'}`}>
+                      {p.name}
+                    </span>
+                    {' — '}
+                    <span>{isCritical(p) ? 'Out of stock' : `${p.qty} left (low at ${getThreshold(p)})`}</span>
+                  </button>
                 </div>
               ))}
             </div>
@@ -697,114 +964,384 @@ const InventoryTab = ({ library, saveToDisk, handleReEvaluate }) => {
         </div>
       )}
 
-      {/* FINISHED PRODUCTS */}
-      <div className="bg-white rounded-[2rem] p-6 shadow-sm border border-slate-100 space-y-4">
-          <table className="w-full">
-            <thead>
-              <tr className="text-left text-xs text-slate-400 uppercase font-black">
-                <th className="pb-4">Part Name</th>
-                <th className="pb-4">Category</th>
-                <th className="pb-4 text-center whitespace-nowrap">Selling Price</th>
-                <th className="pb-4 text-center whitespace-nowrap">Cost</th>
-                <th className="pb-4 text-center whitespace-nowrap">Stock</th>
-                <th className="pb-4 w-24"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {printedParts.map(part => {
-                const low = isLowStock(part);
-                const critical = isCritical(part);
-                const rowClass = critical
-                  ? 'bg-red-50/60'
-                  : low
-                    ? 'bg-amber-50/50'
-                    : '';
-                const sellingPrice = part.sellingPrice ?? part.unitPrice ?? part.priceByProfitMargin ?? 0;
-                const costPerItem = part.costPerItem || 0;
-
-                return (
-                  <tr key={part.id} className={`border-b border-slate-100 last:border-b-0 ${rowClass}`}>
-                    <td className="py-4">
-                      <div className="flex items-center gap-2">
-                        {critical && <AlertTriangle className="text-red-500" size={14} />}
-                        {low && !critical && <AlertTriangle className="text-amber-500" size={14} />}
-                        <div>
-                          <div className="font-black text-slate-800 uppercase tracking-tight">{part.name}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-4 pr-3">
-                      <select
-                        value={part.category || ''}
-                        onChange={(e) => setPartCategory(part.id, e.target.value)}
-                        className="text-sm font-bold text-slate-600 max-w-[180px] shadow-sm"
-                      >
-                        <option value="">—</option>
-                        {categories.map((cat, idx) => (
-                          <option key={idx} value={cat}>{cat}</option>
-                        ))}
-                        {part.category && !categories.some(c => c.toLowerCase() === part.category.toLowerCase()) && (
-                          <option value={part.category}>{part.category}</option>
-                        )}
-                        <option value="__new__">+ New Category...</option>
-                      </select>
-                    </td>
-                    <td className="text-center">
-                      <div className="inline-flex items-center">
-                        <span className="text-sm font-black text-blue-600">$</span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={sellingPrice}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value) || 0;
-                            const newParts = printedParts.map(p =>
-                              p.id === part.id ? { ...p, sellingPrice: val, unitPrice: val } : p
-                            );
-                            saveToDisk({ ...library, printedParts: newParts });
-                          }}
-                          className="w-24 text-sm font-black text-blue-600 bg-transparent border-b border-blue-200 text-center focus:outline-none focus:border-blue-500"
-                        />
-                      </div>
-                    </td>
-                    <td className="text-center">
-                      <div className="text-sm font-bold text-slate-400">${costPerItem.toFixed(2)}</div>
-                    </td>
-                    <td className="text-center">
-                      <div className={`inline-flex items-center gap-1 bg-white px-1.5 py-1 rounded-lg border ${critical ? 'border-red-200' : low ? 'border-amber-200' : 'border-slate-200'}`}>
-                        <input
-                          type="number"
-                          min="0"
-                          value={part.qty}
-                          onChange={(e) => setPartQty(part.id, e.target.value)}
-                          className={`input-nested w-12 text-center font-black text-sm focus:outline-none ${critical ? 'text-red-600' : low ? 'text-amber-600' : ''}`}
-                        />
-                        <div className="flex flex-col gap-px">
-                          <button onClick={() => updatePartQty(part.id, 1)} className="p-0.5 bg-slate-100 rounded hover:bg-blue-50 transition"><Plus size={10}/></button>
-                          <button onClick={() => updatePartQty(part.id, -1)} className="p-0.5 bg-slate-100 rounded hover:bg-red-50 transition"><Minus size={10}/></button>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          onClick={() => handleReEvaluate(part)}
-                          className="p-2 text-slate-400 hover:text-blue-500 hover:bg-blue-50 rounded-lg transition"
-                          title={part.details ? "Open in Calculator / Re-evaluate" : "Create estimate in Calculator"}
-                        >
-                          {part.details ? <RefreshCw size={16}/> : <Calculator size={16}/>}
-                        </button>
-                        <button onClick={() => deletePart(part.id)} className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition">
-                          <Trash2 size={16}/>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      {/* SEARCH & GROUP CONTROLS */}
+      {printedParts.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <div className="flex items-center bg-slate-50 border border-slate-200 rounded-2xl">
+              <Search className="ml-4 text-slate-400" size={16} />
+              <input
+                type="text"
+                placeholder="Search products or categories..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="input-nested w-full pl-3 pr-4 py-3 bg-transparent outline-none text-sm font-medium"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="mr-3 text-slate-400 hover:text-slate-600"
+                  title="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {categoryGroups.length > 1 && !normalizedSearch && (
+              <button
+                type="button"
+                onClick={toggleAllCategories}
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-1.5 transition"
+              >
+                <ChevronsUpDown size={14} />
+                {allCollapsed ? 'Expand All' : 'Collapse All'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (selectMode) {
+                  setSelectMode(false);
+                  setSelectedIds([]);
+                } else {
+                  setSelectMode(true);
+                }
+              }}
+              className={`px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-1.5 transition ${
+                selectMode
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+              }`}
+            >
+              <CheckSquare size={14} />
+              {selectMode ? 'Done' : 'Mass Delete'}
+            </button>
+          </div>
         </div>
+      )}
+
+      {/* MASS DELETE TOOLBAR */}
+      {selectMode && printedParts.length > 0 && (
+        <div className="bg-red-50/70 border border-red-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={toggleSelectAllVisible}
+              className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-[10px] font-black uppercase tracking-wider text-slate-700 hover:bg-slate-50 transition"
+            >
+              {filteredParts.length > 0 && filteredParts.every(p => selectedIds.includes(p.id))
+                ? 'Deselect All'
+                : `Select All (${filteredParts.length})`}
+            </button>
+            <span className="text-xs font-bold text-red-700">
+              {selectedIds.length} selected
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => { setSelectMode(false); setSelectedIds([]); }}
+              className="px-3 py-1.5 text-slate-500 hover:text-slate-700 text-[10px] font-black uppercase tracking-wider transition"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              disabled={selectedIds.length === 0}
+              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 transition disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Trash2 size={13} /> Delete Selected ({selectedIds.length})
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* FINISHED PRODUCTS BY CATEGORY */}
+      {printedParts.length === 0 ? (
+        <div className="bg-white rounded-[2rem] p-12 shadow-sm border border-slate-100 text-center text-slate-400 font-bold italic">
+          No finished products yet. Use Quick Add, Bulk Import, or save from Estimates.
+        </div>
+      ) : categoryGroups.length === 0 ? (
+        <div className="bg-white rounded-[2rem] p-12 shadow-sm border border-slate-100 text-center text-slate-400 font-bold italic">
+          No products match "{searchTerm}".
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {categoryGroups.map((group) => {
+            const isCollapsed = !normalizedSearch && !!collapsedCategories[group.key];
+            const totalStock = group.items.reduce((sum, p) => sum + (p.qty || 0), 0);
+            const lowCount = group.items.filter(p => isLowStock(p)).length;
+            const criticalCount = group.items.filter(p => isCritical(p)).length;
+            const reorderIdx = reorderableKeys.indexOf(group.key);
+            const canReorder = !group.isUncategorized && !normalizedSearch && reorderableKeys.length > 1;
+            const isDropTarget = dragOverCategory === group.key && draggedCategory !== group.key;
+
+            return (
+              <div
+                key={group.key}
+                onDragOver={(e) => {
+                  if (!canReorder || !draggedCategory) return;
+                  e.preventDefault();
+                  if (dragOverCategory !== group.key) setDragOverCategory(group.key);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) {
+                    setDragOverCategory(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (canReorder && draggedCategory) {
+                    reorderCategories(draggedCategory, group.key);
+                  }
+                  setDraggedCategory(null);
+                  setDragOverCategory(null);
+                }}
+                className={`bg-white rounded-[2rem] shadow-sm border transition-all overflow-hidden ${
+                  isDropTarget
+                    ? 'border-blue-500 ring-2 ring-blue-500/30'
+                    : draggedCategory === group.key
+                      ? 'border-slate-300 opacity-60'
+                      : 'border-slate-100'
+                }`}
+              >
+                {/* CATEGORY HEADER */}
+                <div
+                  draggable={canReorder}
+                  onDragStart={(e) => {
+                    if (!canReorder) return;
+                    setDraggedCategory(group.key);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', group.key);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedCategory(null);
+                    setDragOverCategory(null);
+                  }}
+                  onClick={() => toggleCategory(group.key)}
+                  className={`px-6 py-4 flex flex-wrap items-center justify-between gap-3 cursor-pointer select-none transition-colors ${
+                    isCollapsed ? 'hover:bg-slate-50' : 'bg-slate-50/60 border-b border-slate-100 hover:bg-slate-100/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {selectMode && (
+                      <input
+                        type="checkbox"
+                        checked={group.items.length > 0 && group.items.every(p => selectedIds.includes(p.id))}
+                        onChange={() => toggleSelectCategory(group.items)}
+                        onClick={(e) => e.stopPropagation()}
+                        title={`Select all in ${group.label}`}
+                        className="!w-4 !h-4 !p-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer flex-shrink-0"
+                      />
+                    )}
+                    {canReorder && (
+                      <span
+                        title="Drag to reorder category"
+                        className="text-slate-300 hover:text-slate-500 cursor-grab active:cursor-grabbing flex-shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <GripVertical size={16} />
+                      </span>
+                    )}
+                    {isCollapsed ? (
+                      <ChevronRight size={18} className="text-slate-400 flex-shrink-0" />
+                    ) : (
+                      <ChevronDown size={18} className="text-blue-600 flex-shrink-0" />
+                    )}
+                    <h3 className={`font-black text-sm uppercase tracking-wider truncate ${
+                      group.isUncategorized ? 'text-slate-400 italic' : 'text-slate-800'
+                    }`}>
+                      {group.label}
+                    </h3>
+                    <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 rounded-full text-[10px] font-black uppercase">
+                      {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
+                    </span>
+                    <span className="text-[11px] font-bold text-slate-400">
+                      {totalStock} in stock
+                    </span>
+                    {lowCount > 0 && (
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                        criticalCount > 0 ? 'bg-red-50 text-red-600' : 'bg-amber-50 text-amber-700'
+                      }`}>
+                        {lowCount} low
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    className="flex items-center gap-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {canReorder && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => moveCategoryByOffset(group.key, -1)}
+                          disabled={reorderIdx <= 0}
+                          title="Move category up"
+                          className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-white rounded-lg transition disabled:opacity-25 disabled:cursor-not-allowed"
+                        >
+                          <ArrowUp size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveCategoryByOffset(group.key, 1)}
+                          disabled={reorderIdx >= reorderableKeys.length - 1}
+                          title="Move category down"
+                          className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-white rounded-lg transition disabled:opacity-25 disabled:cursor-not-allowed"
+                        >
+                          <ArrowDown size={14} />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCategoryItems(group)}
+                      title={`Delete all ${group.items.length} item(s) in ${group.label}`}
+                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* CATEGORY PRODUCTS TABLE */}
+                {!isCollapsed && (
+                  <div className="px-6 py-2 overflow-x-auto">
+                    <table className="w-full">
+                      <thead>
+                        <tr className="text-left text-xs text-slate-400 uppercase font-black border-b border-slate-100">
+                          {selectMode && <th className="py-3 pr-2 w-8"></th>}
+                          {renderSortHeader('Part Name', 'name', 'text-left')}
+                          <th className="py-3">Category</th>
+                          {renderSortHeader('Selling Price', 'sellingPrice', 'text-center')}
+                          {renderSortHeader('Cost', 'costPerItem', 'text-center')}
+                          {renderSortHeader('Stock', 'qty', 'text-center')}
+                          <th className="py-3 w-24"></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {group.items.map(part => {
+                          const low = isLowStock(part);
+                          const critical = isCritical(part);
+                          const rowClass = critical
+                            ? 'bg-red-50/60'
+                            : low
+                              ? 'bg-amber-50/50'
+                              : '';
+                          const sellingPrice = part.sellingPrice ?? part.unitPrice ?? part.priceByProfitMargin ?? 0;
+                          const costPerItem = part.costPerItem || 0;
+                          const isHighlighted = highlightedId === part.id;
+
+                          return (
+                            <tr
+                              key={part.id}
+                              id={`product-row-${part.id}`}
+                              className={`border-b border-slate-100 last:border-b-0 transition-colors duration-300 ${
+                                isHighlighted ? 'bg-blue-50 ring-2 ring-inset ring-blue-400' : rowClass
+                              }`}
+                            >
+                              {selectMode && (
+                                <td className="py-4 pr-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedIds.includes(part.id)}
+                                    onChange={() => toggleSelectPart(part.id)}
+                                    className="!w-4 !h-4 !p-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                  />
+                                </td>
+                              )}
+                              <td className="py-4">
+                                <div className="flex items-center gap-2">
+                                  {critical && <AlertTriangle className="text-red-500" size={14} />}
+                                  {low && !critical && <AlertTriangle className="text-amber-500" size={14} />}
+                                  <div>
+                                    <div className="font-black text-slate-800 uppercase tracking-tight">{part.name}</div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-4 pr-3">
+                                <select
+                                  value={part.category || ''}
+                                  onChange={(e) => setPartCategory(part.id, e.target.value)}
+                                  className="text-sm font-bold text-slate-600 max-w-[180px] shadow-sm"
+                                >
+                                  <option value="">—</option>
+                                  {categories.map((cat, idx) => (
+                                    <option key={idx} value={cat}>{cat}</option>
+                                  ))}
+                                  {part.category && !categories.some(c => c.toLowerCase() === part.category.toLowerCase()) && (
+                                    <option value={part.category}>{part.category}</option>
+                                  )}
+                                  <option value="__new__">+ New Category...</option>
+                                </select>
+                              </td>
+                              <td className="text-center">
+                                <div className="inline-flex items-center">
+                                  <span className="text-sm font-black text-blue-600">$</span>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    value={sellingPrice}
+                                    onChange={(e) => {
+                                      const val = parseFloat(e.target.value) || 0;
+                                      const newParts = printedParts.map(p =>
+                                        p.id === part.id ? { ...p, sellingPrice: val, unitPrice: val } : p
+                                      );
+                                      saveToDisk({ ...library, printedParts: newParts });
+                                    }}
+                                    className="w-24 text-sm font-black text-blue-600 bg-transparent border-b border-blue-200 text-center focus:outline-none focus:border-blue-500"
+                                  />
+                                </div>
+                              </td>
+                              <td className="text-center">
+                                <div className="text-sm font-bold text-slate-400">${costPerItem.toFixed(2)}</div>
+                              </td>
+                              <td className="text-center">
+                                <div className={`inline-flex items-center gap-1 bg-white px-1.5 py-1 rounded-lg border ${critical ? 'border-red-200' : low ? 'border-amber-200' : 'border-slate-200'}`}>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={part.qty}
+                                    onChange={(e) => setPartQty(part.id, e.target.value)}
+                                    className={`input-nested w-12 text-center font-black text-sm focus:outline-none ${critical ? 'text-red-600' : low ? 'text-amber-600' : ''}`}
+                                  />
+                                  <div className="flex flex-col gap-px">
+                                    <button onClick={() => updatePartQty(part.id, 1)} className="p-0.5 bg-slate-100 rounded hover:bg-blue-50 transition"><Plus size={10}/></button>
+                                    <button onClick={() => updatePartQty(part.id, -1)} className="p-0.5 bg-slate-100 rounded hover:bg-red-50 transition"><Minus size={10}/></button>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="text-right">
+                                <div className="flex items-center justify-end gap-1">
+                                  <button
+                                    onClick={() => handleReEvaluate(part)}
+                                    className="p-2 text-slate-400 hover:text-blue-500 hover:bg-blue-50 rounded-lg transition"
+                                    title={part.details ? "Open in Calculator / Re-evaluate" : "Create estimate in Calculator"}
+                                  >
+                                    {part.details ? <RefreshCw size={16}/> : <Calculator size={16}/>}
+                                  </button>
+                                  <button onClick={() => deletePart(part.id)} className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition">
+                                    <Trash2 size={16}/>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

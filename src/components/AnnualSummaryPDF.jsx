@@ -185,6 +185,11 @@ const AnnualSummaryPDF = ({ data, year, shopName }) => {
           </View>
 
           <View style={styles.row}>
+            <Text style={styles.rowLabel}>Logged Business Expenses</Text>
+            <Text style={styles.rowValue}>${(data.loggedExpenses || 0).toFixed(2)}</Text>
+          </View>
+
+          <View style={styles.row}>
             <Text style={styles.rowLabel}>Cost of Goods Sold (from sales)</Text>
             <Text style={styles.rowValue}>${data.totalCOGS.toFixed(2)}</Text>
           </View>

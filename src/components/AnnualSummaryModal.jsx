@@ -114,8 +114,17 @@ const AnnualSummaryModal = ({ library, history, sales, onClose }) => {
     });
     const eventCosts = yearEvents.reduce((sum, e) => sum + (e.boothFee || 0) + (e.otherCosts || 0), 0);
 
+    // Logged one-off / overhead expenses for the year
+    const loggedExpenses = (library.expenses || [])
+      .filter(ex => {
+        if (!ex.date) return false;
+        const d = new Date(ex.date);
+        return d >= yearStart && d <= yearEnd;
+      })
+      .reduce((sum, ex) => sum + (parseFloat(ex.amount) || 0), 0);
+
     // Total expenses
-    const totalExpenses = subscriptionCosts + eventCosts + totalCOGS;
+    const totalExpenses = subscriptionCosts + eventCosts + loggedExpenses + totalCOGS;
 
     // Net profit
     const netProfit = totalRevenue - totalExpenses;
@@ -127,6 +136,7 @@ const AnnualSummaryModal = ({ library, history, sales, onClose }) => {
       totalCOGS,
       subscriptionCosts,
       eventCosts,
+      loggedExpenses,
       totalExpenses,
       netProfit,
     };
@@ -178,6 +188,7 @@ const AnnualSummaryModal = ({ library, history, sales, onClose }) => {
         ['', '', ''],
         ['Expenses', 'Subscriptions & Software', summaryData.subscriptionCosts.toFixed(2)],
         ['Expenses', 'Event Fees', summaryData.eventCosts.toFixed(2)],
+        ['Expenses', 'Logged Business Expenses', summaryData.loggedExpenses.toFixed(2)],
         ['Expenses', 'Cost of Goods Sold', summaryData.totalCOGS.toFixed(2)],
         ['Expenses', 'Total Expenses', summaryData.totalExpenses.toFixed(2)],
         ['', '', ''],
@@ -256,6 +267,10 @@ const AnnualSummaryModal = ({ library, history, sales, onClose }) => {
                 <div className="flex justify-between">
                   <span className="text-slate-500">Event Fees</span>
                   <span className="font-bold">${summaryData.eventCosts.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Logged Expenses</span>
+                  <span className="font-bold">${summaryData.loggedExpenses.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">COGS</span>

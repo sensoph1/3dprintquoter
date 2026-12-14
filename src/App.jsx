@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  Calculator, FlaskConical,
+  Calculator, Layers, Package, Receipt,
   Settings as SettingsIcon, History,
   Box, Menu, X, Calendar, Inbox, ShoppingCart, User,
   LogOut, CreditCard, Sparkles, BarChart3
 } from 'lucide-react';
 
 import CalculatorTab from './components/CalculatorTab';
-import FilamentTab from './components/FilamentTab';
+import FilamentsTab from './components/FilamentsTab';
+import SuppliesTab from './components/SuppliesTab';
+import ExpensesTab from './components/ExpensesTab';
 import SettingsTab from './components/SettingsTab';
 import QuoteHistoryTab from './components/QuoteHistoryTab';
 import InventoryTab from './components/InventoryTab';
@@ -88,6 +90,7 @@ const DEFAULT_LIBRARY = {
     { id: "sale-507", date: "1/25/2025", itemName: "Phone Stand", quantity: 2, unitPrice: 12.50, total: 25.00, paymentMethod: "cash", eventId: 402, inventoryId: 101, notes: "" },
     { id: "sale-508", date: "2/5/2025", itemName: "Custom Order", quantity: 1, unitPrice: 45.00, total: 45.00, paymentMethod: "card", eventId: null, inventoryId: null, notes: "Commission piece" }
   ],
+  expenses: [],
   rounding: 1
 };
 
@@ -225,10 +228,15 @@ const App = () => {
     return saved ? JSON.parse(saved) : DEFAULT_LIBRARY;
   });
 
-  const lowStockCount = [
-    ...(library.printedParts || []).filter(p => p.qty <= (p.lowStockThreshold ?? 3)),
-    ...(library.inventory || []).filter(i => i.qty < (i.lowStockThreshold || 10)),
-  ].length;
+  const categoryThresholds = library.categoryThresholds || {};
+  const lowStockPartsCount = (library.printedParts || []).filter(p => {
+    const threshold = p.category && categoryThresholds[p.category] !== undefined
+      ? categoryThresholds[p.category]
+      : 3;
+    return threshold > 0 && p.qty <= threshold;
+  }).length;
+  const lowStockFilamentsCount = (library.filaments || []).filter(f => (parseFloat(f.grams) || 0) < 100).length;
+  const lowStockSuppliesCount = (library.inventory || []).filter(i => (i.qty || 0) < (i.lowStockThreshold ?? 10)).length;
 
   const tabs = {
     calculator: { name: 'Calculator', shortName: 'Calc', icon: Calculator },
@@ -237,8 +245,10 @@ const App = () => {
     events: { name: 'Events', icon: Calendar },
     sales: { name: 'Sales', icon: ShoppingCart },
     requests: { name: 'Requests', icon: Inbox },
-    filament: { name: 'Expenses', icon: FlaskConical },
-    inventory: { name: 'Inventory', icon: Box, badge: lowStockCount || null },
+    inventory: { name: 'Products', icon: Box, badge: lowStockPartsCount || null },
+    filaments: { name: 'Filaments', icon: Layers, badge: lowStockFilamentsCount || null },
+    supplies: { name: 'Supplies', icon: Package, badge: lowStockSuppliesCount || null },
+    expenses: { name: 'Expenses', icon: Receipt },
     settings: { name: 'Settings', icon: SettingsIcon },
   };
 
@@ -246,7 +256,7 @@ const App = () => {
     { id: 'dashboard', name: 'Dashboard', items: ['dashboard'] },
     { id: 'pricing', name: 'Pricing', items: ['calculator', 'quoteHistory', 'requests'] },
     { id: 'commerce', name: 'Events & Sales', items: ['events', 'sales'] },
-    { id: 'operations', name: 'Inventory & Costs', items: ['inventory', 'filament'] },
+    { id: 'operations', name: 'Inventory & Costs', items: ['inventory', 'filaments', 'supplies', 'expenses'] },
     { id: 'settings', name: 'Settings', items: ['settings'] },
   ];
 
@@ -772,6 +782,7 @@ const App = () => {
               inventory: [],
               events: [],
               sales: [],
+              expenses: [],
             };
             const freshHistory = [];
             setLibrary(freshLibrary);
@@ -1151,8 +1162,10 @@ const App = () => {
              {activeTab === 'events' && <EventsTab library={library} history={history} saveToDisk={saveToDisk} tierLimits={tierLimits} onUpgradeClick={() => setUpgradePrompt('events')} />}
              {activeTab === 'sales' && <SalesTab library={library} saveToDisk={saveToDisk} />}
              {activeTab === 'requests' && <RequestsTab session={session} history={history} />}
-             {activeTab === 'filament' && <FilamentTab library={library} saveToDisk={saveToDisk} />}
-             {activeTab === 'inventory' && <InventoryTab library={library} saveToDisk={saveToDisk} handleReEvaluate={handleReEvaluate} />}
+             {activeTab === 'inventory' && <InventoryTab library={library} history={history} saveToDisk={saveToDisk} handleReEvaluate={handleReEvaluate} />}
+             {activeTab === 'filaments' && <FilamentsTab library={library} saveToDisk={saveToDisk} />}
+             {activeTab === 'supplies' && <SuppliesTab library={library} saveToDisk={saveToDisk} />}
+             {activeTab === 'expenses' && <ExpensesTab library={library} saveToDisk={saveToDisk} />}
              {activeTab === 'quoteHistory' && <QuoteHistoryTab history={history} saveToDisk={saveToDisk} library={library} handleJobLoad={handleJobLoad} handleAddToInventory={handleAddToInventory} requests={requests} />}
              {activeTab === 'settings' && <SettingsTab library={library} saveToDisk={saveToDisk} history={history} session={session} tierLimits={tierLimits} onUpgradeClick={() => setUpgradePrompt('square')} />}
           </div>
