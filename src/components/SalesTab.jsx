@@ -21,6 +21,7 @@ const SalesTab = ({ library, saveToDisk }) => {
   const printedParts = library.printedParts || [];
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [onlyUnlinked, setOnlyUnlinked] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
   const [adjustStockOnLink, setAdjustStockOnLink] = useState(true);
 
@@ -46,9 +47,12 @@ const SalesTab = ({ library, saveToDisk }) => {
     .reduce((sum, s) => sum + (s.quantity || 0), 0);
 
   // Search/filter
-  const filteredSales = sales.filter(s =>
-    s.itemName.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const unlinkedCount = sales.filter(s => !s.inventoryId).length;
+  const filteredSales = sales.filter(s => {
+    const matchesSearch = s.itemName.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesLinkFilter = !onlyUnlinked || !s.inventoryId;
+    return matchesSearch && matchesLinkFilter;
+  });
 
   // Inventory item selection
   const filteredParts = printedParts.filter(p =>
@@ -136,6 +140,60 @@ const SalesTab = ({ library, saveToDisk }) => {
   const sortedParts = [...printedParts].sort((a, b) =>
     (a.name || '').localeCompare(b.name || '')
   );
+
+  const getPartPrice = (part) => part.sellingPrice ?? part.unitPrice ?? part.priceByProfitMargin ?? 0;
+
+  const tokenize = (str) =>
+    String(str || '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(w => w.length >= 2);
+
+  const getSuggestedParts = (sale) => {
+    const saleName = (sale.itemName || '').trim().toLowerCase();
+    const saleWords = tokenize(sale.itemName);
+    const salePrice = parseFloat(sale.unitPrice) || 0;
+
+    const scored = sortedParts.map(part => {
+      const partName = (part.name || '').trim().toLowerCase();
+      const partWords = tokenize(part.name);
+      const catWords = tokenize(part.category);
+      const partPrice = parseFloat(getPartPrice(part)) || 0;
+
+      let score = 0;
+      if (saleName && partName === saleName) score += 100;
+      else if (saleName && partName && (partName.includes(saleName) || saleName.includes(partName))) score += 30;
+
+      saleWords.forEach(sw => {
+        if (partWords.includes(sw)) {
+          score += 15;
+        } else if (partWords.some(pw => pw.startsWith(sw) || sw.startsWith(pw))) {
+          score += 8;
+        } else if (catWords.includes(sw)) {
+          score += 6;
+        }
+      });
+
+      if (salePrice > 0 && partPrice > 0) {
+        const diff = Math.abs(salePrice - partPrice);
+        if (diff < 0.01) score += 25;
+        else if (diff <= Math.max(1, salePrice * 0.1)) score += 12;
+      }
+
+      if ((part.qty || 0) > 0) score += 2;
+      return { part, score };
+    });
+
+    const suggested = scored
+      .filter(entry => entry.score >= 15)
+      .sort((a, b) => b.score - a.score || (a.part.name || '').localeCompare(b.part.name || ''))
+      .slice(0, 4)
+      .map(entry => entry.part);
+
+    const suggestedIds = new Set(suggested.map(p => p.id));
+    const others = sortedParts.filter(p => !suggestedIds.has(p.id));
+    return { suggested, others };
+  };
 
   const handleLinkInventory = (sale, newInventoryIdRaw) => {
     const matchedPart = newInventoryIdRaw
@@ -327,9 +385,9 @@ const SalesTab = ({ library, saveToDisk }) => {
           </div>
         </Accordion>
 
-        {/* SEARCH BAR */}
-        <div className="flex gap-4">
-          <div className="relative flex-1">
+        {/* SEARCH BAR & FILTER */}
+        <div className="flex flex-wrap gap-3 items-center">
+          <div className="relative flex-1 min-w-[220px]">
             <div className="flex items-center bg-white border border-slate-100 rounded-2xl shadow-sm focus-within:ring-2 focus-within:ring-blue-500">
               <Search className="ml-4 text-slate-400" size={18} />
               <input
@@ -341,6 +399,19 @@ const SalesTab = ({ library, saveToDisk }) => {
               />
             </div>
           </div>
+          {printedParts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setOnlyUnlinked(!onlyUnlinked)}
+              className={`px-4 py-3.5 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all whitespace-nowrap ${
+                onlyUnlinked
+                  ? 'bg-amber-500 text-white shadow-sm'
+                  : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+              }`}
+            >
+              Unlinked Only ({unlinkedCount})
+            </button>
+          )}
         </div>
 
         {/* SALES TABLE */}
@@ -362,12 +433,17 @@ const SalesTab = ({ library, saveToDisk }) => {
               {filteredSales.length === 0 ? (
                 <tr>
                   <td colSpan="8" className="p-20 text-center text-slate-400 font-bold italic">
-                    {searchTerm ? 'No sales match your search.' : 'No sales recorded yet.'}
+                    {onlyUnlinked
+                      ? (searchTerm ? 'No unlinked sales match your search.' : 'All sales are linked to inventory!')
+                      : (searchTerm ? 'No sales match your search.' : 'No sales recorded yet.')}
                   </td>
                 </tr>
               ) : (
                 filteredSales.map((sale) => {
                   const linkedPart = getLinkedPart(sale.inventoryId);
+                  const { suggested, others } = expandedId === sale.id
+                    ? getSuggestedParts(sale)
+                    : { suggested: [], others: sortedParts };
                   return (
                   <React.Fragment key={sale.id}>
                     <tr
@@ -451,23 +527,69 @@ const SalesTab = ({ library, saveToDisk }) => {
                                 </div>
 
                                 {/* Inventory Link */}
-                                <div>
+                                <div className="flex-1 min-w-[240px]">
                                   <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Link to Inventory Item</span>
+                                  {!sale.inventoryId && suggested.length > 0 && (
+                                    <div className="mb-2.5 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                                      <span className="text-[10px] font-bold text-blue-600 block">
+                                        Suggested matches:
+                                      </span>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {suggested.slice(0, 3).map(part => {
+                                          const price = parseFloat(getPartPrice(part)) || 0;
+                                          return (
+                                            <button
+                                              key={part.id}
+                                              type="button"
+                                              onClick={() => handleLinkInventory(sale, part.id)}
+                                              className="px-3 py-1.5 bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white border border-blue-200 rounded-xl text-xs font-bold transition-all text-left"
+                                            >
+                                              {part.name}
+                                              <span className="opacity-70 font-medium">
+                                                {' '}· ${price.toFixed(2)} · {part.qty ?? 0} left
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
                                   <select
                                     value={sale.inventoryId || ''}
                                     onChange={(e) => handleLinkInventory(sale, e.target.value)}
                                     onClick={(e) => e.stopPropagation()}
-                                    className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 min-w-[240px]"
+                                    className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 min-w-[240px] max-w-full"
                                   >
                                     <option value="">Not linked</option>
                                     {sale.inventoryId && !linkedPart && (
                                       <option value={sale.inventoryId}>Removed item (ID: {sale.inventoryId})</option>
                                     )}
-                                    {sortedParts.map(part => (
-                                      <option key={part.id} value={part.id}>
-                                        {part.name} ({part.qty ?? 0} in stock)
-                                      </option>
-                                    ))}
+                                    {suggested.length > 0 ? (
+                                      <>
+                                        <optgroup label="Suggested Matches">
+                                          {suggested.map(part => (
+                                            <option key={part.id} value={part.id}>
+                                              {part.name} (${(parseFloat(getPartPrice(part)) || 0).toFixed(2)} · {part.qty ?? 0} in stock)
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                        {others.length > 0 && (
+                                          <optgroup label="All Inventory Items">
+                                            {others.map(part => (
+                                              <option key={part.id} value={part.id}>
+                                                {part.name} ({part.qty ?? 0} in stock)
+                                              </option>
+                                            ))}
+                                          </optgroup>
+                                        )}
+                                      </>
+                                    ) : (
+                                      sortedParts.map(part => (
+                                        <option key={part.id} value={part.id}>
+                                          {part.name} ({part.qty ?? 0} in stock)
+                                        </option>
+                                      ))
+                                    )}
                                   </select>
                                   <label
                                     className="flex items-center gap-2 mt-2 cursor-pointer"
@@ -477,7 +599,7 @@ const SalesTab = ({ library, saveToDisk }) => {
                                       type="checkbox"
                                       checked={adjustStockOnLink}
                                       onChange={(e) => setAdjustStockOnLink(e.target.checked)}
-                                      className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                      className="!w-3.5 !h-3.5 !p-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                                     />
                                     <span className="text-[11px] font-medium text-slate-500">
                                       Adjust inventory stock ({sale.inventoryId ? `restore old / deduct ${sale.quantity || 1}` : `-${sale.quantity || 1} on link`})
