@@ -184,6 +184,7 @@ const App = () => {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('calculator');
+  const [lastTabByGroup, setLastTabByGroup] = useState({});
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
@@ -230,7 +231,7 @@ const App = () => {
   ].length;
 
   const tabs = {
-    calculator: { name: 'Calculator', icon: Calculator },
+    calculator: { name: 'Calculator', shortName: 'Calc', icon: Calculator },
     dashboard: { name: 'Dashboard', icon: BarChart3 },
     quoteHistory: { name: 'Estimates', icon: History },
     events: { name: 'Events', icon: Calendar },
@@ -239,6 +240,39 @@ const App = () => {
     filament: { name: 'Expenses', icon: FlaskConical },
     inventory: { name: 'Inventory', icon: Box, badge: lowStockCount || null },
     settings: { name: 'Settings', icon: SettingsIcon },
+  };
+
+  const navGroups = [
+    { id: 'dashboard', name: 'Dashboard', items: ['dashboard'] },
+    { id: 'pricing', name: 'Pricing', items: ['calculator', 'quoteHistory', 'requests'] },
+    { id: 'commerce', name: 'Events & Sales', items: ['events', 'sales'] },
+    { id: 'operations', name: 'Inventory & Costs', items: ['inventory', 'filament'] },
+    { id: 'settings', name: 'Settings', items: ['settings'] },
+  ];
+
+  const activeGroup = navGroups.find(g => g.items.includes(activeTab)) || navGroups[1];
+
+  const selectTab = (tabKey) => {
+    const group = navGroups.find(g => g.items.includes(tabKey));
+    setActiveTab(tabKey);
+    if (group) {
+      setLastTabByGroup(prev => ({ ...prev, [group.id]: tabKey }));
+    }
+  };
+
+  const selectGroup = (group) => {
+    if (group.items.length === 1) {
+      selectTab(group.items[0]);
+      return;
+    }
+    if (activeGroup.id === group.id) return;
+    const targetTab = lastTabByGroup[group.id] || group.items[0];
+    selectTab(targetTab);
+  };
+
+  const getGroupBadge = (group) => {
+    const total = group.items.reduce((sum, key) => sum + (Number(tabs[key]?.badge) || 0), 0);
+    return total > 0 ? total : null;
   };
 
   const getDefaultJob = (library) => {
@@ -612,7 +646,7 @@ const App = () => {
   const handleJobLoad = (jobDetails, jobId = null) => {
     setJob(jobDetails);
     setEditingJobId(jobId);
-    setActiveTab('calculator');
+    selectTab('calculator');
   };
 
   const handleAddToInventory = (item) => {
@@ -655,7 +689,7 @@ const App = () => {
     setEditingJobId(null);
     setJob(nextJob);
     setReEvaluatePartId(part.id);
-    setActiveTab('calculator');
+    selectTab('calculator');
   };
 
   // Show loading state
@@ -768,7 +802,7 @@ const App = () => {
           {' '}to save your work.
         </div>
       )}
-      <header className="max-w-[1600px] mx-auto pt-6 pb-8 px-4 sm:px-8 flex justify-between items-center">
+      <header className="max-w-[1600px] mx-auto pt-6 pb-6 px-4 sm:px-8 flex justify-between items-center">
         <div className="flex items-center gap-4">
           <div className="bg-slate-900 p-2.5 rounded-2xl text-white shadow-lg"><tabs.calculator.icon size={22} /></div>
           <h1 className="text-xl font-black tracking-tight">
@@ -786,14 +820,22 @@ const App = () => {
 
         {/* Desktop nav */}
         <nav className="desktop-nav bg-white p-1.5 rounded-full shadow-sm border border-slate-100 items-center">
-          {Object.keys(tabs).map((tab) => (
-            <button key={tab} onClick={() => setActiveTab(tab)} className={`relative px-4 py-2 sm:px-6 sm:py-3 rounded-full font-black text-[10px] uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === tab ? 'bg-slate-900 text-white shadow-md' : 'text-slate-400 hover:text-slate-600'}`}>
-              {tabs[tab].name}
-              {tabs[tab].badge && (
-                <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[8px] font-black w-4 h-4 rounded-full flex items-center justify-center">{tabs[tab].badge}</span>
-              )}
-            </button>
-          ))}
+          {navGroups.map((group) => {
+            const isActiveGroup = activeGroup.id === group.id;
+            const groupBadge = getGroupBadge(group);
+            return (
+              <button
+                key={group.id}
+                onClick={() => selectGroup(group)}
+                className={`relative px-4 py-2 sm:px-6 sm:py-3 rounded-full font-black text-[10px] uppercase tracking-widest transition-all whitespace-nowrap ${isActiveGroup ? 'bg-slate-900 text-white shadow-md' : 'text-slate-400 hover:text-slate-600'}`}
+              >
+                {group.name}
+                {groupBadge && (
+                  <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[8px] font-black w-4 h-4 rounded-full flex items-center justify-center">{groupBadge}</span>
+                )}
+              </button>
+            );
+          })}
           {session && (
             <>
               <div className="w-px h-6 bg-slate-200 mx-2" />
@@ -868,7 +910,7 @@ const App = () => {
       {mobileMenuOpen && (
         <div className="mobile-only fixed inset-0 z-50 bg-black/50" onClick={() => setMobileMenuOpen(false)}>
           <nav
-            className="absolute top-0 right-0 h-full w-72 bg-white shadow-2xl p-6"
+            className="absolute top-0 right-0 h-full w-72 bg-white shadow-2xl p-6 overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex justify-between items-center mb-8">
@@ -877,23 +919,32 @@ const App = () => {
                 <X size={24} />
               </button>
             </div>
-            <div className="space-y-2">
-              {Object.keys(tabs).map((tab) => {
-                const TabIcon = tabs[tab].icon;
-                return (
-                  <button
-                    key={tab}
-                    onClick={() => { setActiveTab(tab); setMobileMenuOpen(false); }}
-                    className={`w-full flex items-center gap-4 px-4 py-4 rounded-2xl font-black text-sm uppercase tracking-wide transition-all ${activeTab === tab ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-                  >
-                    <TabIcon size={20} />
-                    {tabs[tab].name}
-                    {tabs[tab].badge && (
-                      <span className="ml-auto bg-red-500 text-white text-[9px] font-black w-5 h-5 rounded-full flex items-center justify-center">{tabs[tab].badge}</span>
-                    )}
-                  </button>
-                );
-              })}
+            <div className="space-y-5">
+              {navGroups.map((group) => (
+                <div key={group.id} className="space-y-1.5">
+                  {group.items.length > 1 && (
+                    <div className="px-3 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                      {group.name}
+                    </div>
+                  )}
+                  {group.items.map((tab) => {
+                    const TabIcon = tabs[tab].icon;
+                    return (
+                      <button
+                        key={tab}
+                        onClick={() => { selectTab(tab); setMobileMenuOpen(false); }}
+                        className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-black text-sm uppercase tracking-wide transition-all ${activeTab === tab ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                      >
+                        <TabIcon size={18} />
+                        {tabs[tab].name}
+                        {tabs[tab].badge && (
+                          <span className="ml-auto bg-red-500 text-white text-[9px] font-black w-5 h-5 rounded-full flex items-center justify-center">{tabs[tab].badge}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
             {session && (
               <div className="mt-6 pt-6 border-t border-slate-100 space-y-4">
@@ -946,7 +997,76 @@ const App = () => {
         </div>
       )}
 
+      {/* Mobile/tablet sub-navigation strip for multi-tab stages */}
+      {activeGroup.items.length > 1 && (
+        <div className="mobile-only max-w-6xl mx-auto px-4 sm:px-8 mb-6">
+          <div className="inline-flex flex-wrap items-center gap-1.5 bg-white p-1.5 rounded-2xl shadow-sm border border-slate-100">
+            {activeGroup.items.map((tabKey) => {
+              const TabIcon = tabs[tabKey].icon;
+              const isActive = activeTab === tabKey;
+              return (
+                <button
+                  key={tabKey}
+                  onClick={() => selectTab(tabKey)}
+                  className={`relative flex items-center gap-2 px-4 py-2 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all whitespace-nowrap ${
+                    isActive
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  <TabIcon size={14} />
+                  {tabs[tabKey].name}
+                  {tabs[tabKey].badge && (
+                    <span className="bg-red-500 text-white text-[8px] font-black w-4 h-4 rounded-full flex items-center justify-center">
+                      {tabs[tabKey].badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <main className="max-w-[1600px] mx-auto px-4 sm:px-8">
+        <div className={activeGroup.items.length > 1 ? 'max-w-[1256px] mx-auto flex items-start gap-5' : ''}>
+          {/* Desktop sticky left sub-navigation rail */}
+          {activeGroup.items.length > 1 && (
+            <aside
+              aria-label={`${activeGroup.name} navigation`}
+              className="desktop-nav flex-col gap-2 bg-white p-2 rounded-[2rem] shadow-sm border border-slate-100 sticky top-8 shrink-0 w-[82px]"
+            >
+              {activeGroup.items.map((tabKey) => {
+                const TabIcon = tabs[tabKey].icon;
+                const isActive = activeTab === tabKey;
+                const shortLabel = tabs[tabKey].shortName || tabs[tabKey].name;
+                return (
+                  <button
+                    key={tabKey}
+                    onClick={() => selectTab(tabKey)}
+                    title={tabs[tabKey].name}
+                    className={`relative w-full flex flex-col items-center justify-center gap-1 py-3 px-1.5 rounded-2xl transition-all ${
+                      isActive
+                        ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
+                        : 'text-slate-400 hover:text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <TabIcon size={18} />
+                    <span className="text-[8.5px] font-black uppercase tracking-wider leading-tight text-center">
+                      {shortLabel}
+                    </span>
+                    {tabs[tabKey].badge && (
+                      <span className="absolute top-1.5 right-1.5 bg-red-500 text-white text-[8px] font-black w-4 h-4 rounded-full flex items-center justify-center">
+                        {tabs[tabKey].badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </aside>
+          )}
+
+          <div className={activeGroup.items.length > 1 ? 'flex-1 min-w-0' : ''}>
         {activeTab === 'calculator' ? (
           <div className="studio-cockpit max-w-6xl mx-auto">
             <div className="left-workbench bg-white rounded-studio border border-slate-100 shadow-sm">
@@ -1037,6 +1157,8 @@ const App = () => {
              {activeTab === 'settings' && <SettingsTab library={library} saveToDisk={saveToDisk} history={history} session={session} tierLimits={tierLimits} onUpgradeClick={() => setUpgradePrompt('square')} />}
           </div>
         )}
+          </div>
+        </div>
       </main>
     </div>
   );

@@ -22,6 +22,7 @@ const SalesTab = ({ library, saveToDisk }) => {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedId, setExpandedId] = useState(null);
+  const [adjustStockOnLink, setAdjustStockOnLink] = useState(true);
 
   // Log Sale form state
   const [newSale, setNewSale] = useState({
@@ -125,6 +126,45 @@ const SalesTab = ({ library, saveToDisk }) => {
   const getEventName = (eventId) => {
     const event = events.find(e => e.id === eventId);
     return event ? event.name : null;
+  };
+
+  const getLinkedPart = (inventoryId) => {
+    if (!inventoryId) return null;
+    return printedParts.find(p => String(p.id) === String(inventoryId)) || null;
+  };
+
+  const sortedParts = [...printedParts].sort((a, b) =>
+    (a.name || '').localeCompare(b.name || '')
+  );
+
+  const handleLinkInventory = (sale, newInventoryIdRaw) => {
+    const matchedPart = newInventoryIdRaw
+      ? printedParts.find(p => String(p.id) === String(newInventoryIdRaw))
+      : null;
+    const newInventoryId = matchedPart ? matchedPart.id : null;
+
+    if (String(newInventoryId ?? '') === String(sale.inventoryId ?? '')) return;
+
+    const saleQty = Math.max(1, parseInt(sale.quantity) || 1);
+    const updatedSales = sales.map(s =>
+      s.id === sale.id ? { ...s, inventoryId: newInventoryId } : s
+    );
+
+    let updatedParts = printedParts;
+    if (adjustStockOnLink) {
+      updatedParts = printedParts.map(p => {
+        let nextQty = p.qty || 0;
+        if (sale.inventoryId && String(p.id) === String(sale.inventoryId)) {
+          nextQty += saleQty;
+        }
+        if (newInventoryId && String(p.id) === String(newInventoryId)) {
+          nextQty = Math.max(0, nextQty - saleQty);
+        }
+        return nextQty !== (p.qty || 0) ? { ...p, qty: nextQty } : p;
+      });
+    }
+
+    saveToDisk({ ...library, sales: updatedSales, printedParts: updatedParts });
   };
 
   const getPaymentLabel = (method) => {
@@ -326,7 +366,9 @@ const SalesTab = ({ library, saveToDisk }) => {
                   </td>
                 </tr>
               ) : (
-                filteredSales.map((sale) => (
+                filteredSales.map((sale) => {
+                  const linkedPart = getLinkedPart(sale.inventoryId);
+                  return (
                   <React.Fragment key={sale.id}>
                     <tr
                       onClick={() => setExpandedId(expandedId === sale.id ? null : sale.id)}
@@ -336,11 +378,23 @@ const SalesTab = ({ library, saveToDisk }) => {
                         <div className="font-black text-slate-900 text-sm">{sale.date}</div>
                       </td>
                       <td className="p-6">
-                        <div className="font-bold text-slate-700 flex items-center gap-2">
+                        <div className="font-bold text-slate-700 flex items-center gap-2 flex-wrap">
                           {sale.itemName}
                           {sale.squareSource && (
                             <span className="inline-flex items-center px-2 py-0.5 bg-blue-50 text-blue-600 rounded-full text-[9px] font-black uppercase">
                               Square
+                            </span>
+                          )}
+                          {linkedPart ? (
+                            <span
+                              title={`Linked to: ${linkedPart.name}`}
+                              className="inline-flex items-center px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-full text-[9px] font-black uppercase"
+                            >
+                              {linkedPart.name !== sale.itemName ? `Linked: ${linkedPart.name}` : 'In Inventory'}
+                            </span>
+                          ) : printedParts.length > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 bg-amber-50 text-amber-600 rounded-full text-[9px] font-black uppercase">
+                              Unlinked
                             </span>
                           )}
                         </div>
@@ -373,26 +427,63 @@ const SalesTab = ({ library, saveToDisk }) => {
                       <tr className="bg-slate-50/50">
                         <td colSpan="8" className="p-6 border-t border-slate-100">
                           <div className="flex justify-between items-start gap-4">
-                            <div className="space-y-3 flex-1">
-                              {/* Event Link */}
-                              <div>
-                                <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Link to Event</span>
-                                <select
-                                  value={sale.eventId || ''}
-                                  onChange={(e) => {
-                                    const updatedSales = sales.map(s =>
-                                      s.id === sale.id ? { ...s, eventId: e.target.value ? parseInt(e.target.value) : null } : s
-                                    );
-                                    saveToDisk({ ...library, sales: updatedSales });
-                                  }}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 min-w-[200px]"
-                                >
-                                  <option value="">No Event</option>
-                                  {events.map(event => (
-                                    <option key={event.id} value={event.id}>{event.name}</option>
-                                  ))}
-                                </select>
+                            <div className="space-y-4 flex-1">
+                              <div className="flex flex-wrap gap-6 items-start">
+                                {/* Event Link */}
+                                <div>
+                                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Link to Event</span>
+                                  <select
+                                    value={sale.eventId || ''}
+                                    onChange={(e) => {
+                                      const updatedSales = sales.map(s =>
+                                        s.id === sale.id ? { ...s, eventId: e.target.value ? parseInt(e.target.value) : null } : s
+                                      );
+                                      saveToDisk({ ...library, sales: updatedSales });
+                                    }}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 min-w-[200px]"
+                                  >
+                                    <option value="">No Event</option>
+                                    {events.map(event => (
+                                      <option key={event.id} value={event.id}>{event.name}</option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                {/* Inventory Link */}
+                                <div>
+                                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Link to Inventory Item</span>
+                                  <select
+                                    value={sale.inventoryId || ''}
+                                    onChange={(e) => handleLinkInventory(sale, e.target.value)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 min-w-[240px]"
+                                  >
+                                    <option value="">Not linked</option>
+                                    {sale.inventoryId && !linkedPart && (
+                                      <option value={sale.inventoryId}>Removed item (ID: {sale.inventoryId})</option>
+                                    )}
+                                    {sortedParts.map(part => (
+                                      <option key={part.id} value={part.id}>
+                                        {part.name} ({part.qty ?? 0} in stock)
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <label
+                                    className="flex items-center gap-2 mt-2 cursor-pointer"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={adjustStockOnLink}
+                                      onChange={(e) => setAdjustStockOnLink(e.target.checked)}
+                                      className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                    />
+                                    <span className="text-[11px] font-medium text-slate-500">
+                                      Adjust inventory stock ({sale.inventoryId ? `restore old / deduct ${sale.quantity || 1}` : `-${sale.quantity || 1} on link`})
+                                    </span>
+                                  </label>
+                                </div>
                               </div>
                               {sale.notes && (
                                 <div>
@@ -418,7 +509,8 @@ const SalesTab = ({ library, saveToDisk }) => {
                       </tr>
                     )}
                   </React.Fragment>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

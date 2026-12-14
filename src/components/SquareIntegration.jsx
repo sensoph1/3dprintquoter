@@ -142,40 +142,45 @@ const SquareIntegration = ({
         }
 
         // Convert Square transactions to sale records
-        const newSales = data.transactions
-          .filter(t => !existingSales.some(s => s.squareOrderId === t.squareOrderId))
-          .map(t => {
-            const saleDate = new Date(t.date).toLocaleDateString();
-            return {
-              id: `sale-sq-${t.squareOrderId}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-              date: saleDate,
-              itemName: t.name,
-              quantity: t.quantity || 1,
-              unitPrice: t.unitPrice,
-              total: (t.quantity || 1) * t.unitPrice,
-              paymentMethod: 'square',
-              eventId: eventByDate[saleDate] || null,
-              inventoryId: null,
-              squareOrderId: t.squareOrderId,
-              squareSource: true,
-              notes: 'Imported from Square',
-            };
-          });
+        const filteredTransactions = data.transactions
+          .filter(t => !existingSales.some(s => s.squareOrderId === t.squareOrderId));
+
+        const txCatalogIds = filteredTransactions.map(t => t.category || '');
+        const newSales = filteredTransactions.map(t => {
+          const saleDate = new Date(t.date).toLocaleDateString();
+          return {
+            id: `sale-sq-${t.squareOrderId}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+            date: saleDate,
+            itemName: t.name,
+            quantity: t.quantity || 1,
+            unitPrice: t.unitPrice,
+            total: (t.quantity || 1) * t.unitPrice,
+            paymentMethod: 'square',
+            eventId: eventByDate[saleDate] || null,
+            inventoryId: null,
+            squareOrderId: t.squareOrderId,
+            squareSource: true,
+            notes: 'Imported from Square',
+          };
+        });
 
         if (newSales.length > 0) {
-          let updatedLibrary = { ...library, sales: [...newSales, ...existingSales] };
+          let updatedParts = library.printedParts || [];
+          let decrementedCount = 0;
 
-          // Auto-decrement inventory quantities
-          if (syncOptions.updateInventory && library.printedParts?.length > 0) {
-            const updatedParts = [...library.printedParts];
-            let decrementedCount = 0;
+          // Auto-decrement inventory quantities and record inventoryId on matched sales
+          if (syncOptions.updateInventory && updatedParts.length > 0) {
+            updatedParts = [...updatedParts];
 
-            for (const sale of newSales) {
-              const txName = sale.itemName?.toLowerCase();
+            for (let i = 0; i < newSales.length; i++) {
+              const sale = newSales[i];
+              const catalogObjId = txCatalogIds[i];
+              const txName = sale.itemName?.trim().toLowerCase();
               const txQty = sale.quantity || 1;
 
               const matchIdx = updatedParts.findIndex(p =>
-                (txName && p.name?.toLowerCase() === txName)
+                (catalogObjId && (p.squareVariationId === catalogObjId || p.squareCatalogId === catalogObjId)) ||
+                (txName && p.name?.trim().toLowerCase() === txName)
               );
 
               if (matchIdx !== -1) {
@@ -183,27 +188,25 @@ const SquareIntegration = ({
                   ...updatedParts[matchIdx],
                   qty: Math.max(0, (updatedParts[matchIdx].qty || 0) - txQty),
                 };
+                newSales[i] = {
+                  ...sale,
+                  inventoryId: updatedParts[matchIdx].id,
+                };
                 decrementedCount++;
               }
             }
-
-            if (decrementedCount > 0) {
-              updatedLibrary = { ...updatedLibrary, printedParts: updatedParts };
-            }
           }
+
+          const updatedLibrary = {
+            ...library,
+            sales: [...newSales, ...existingSales],
+            ...(decrementedCount > 0 ? { printedParts: updatedParts } : {}),
+          };
 
           saveToDisk(updatedLibrary);
 
-          const inventoryMsg = syncOptions.updateInventory
-            ? (() => {
-                const matched = newSales.filter(sale => {
-                  const txName = sale.itemName?.toLowerCase();
-                  return library.printedParts?.some(p =>
-                    txName && p.name?.toLowerCase() === txName
-                  );
-                }).length;
-                return matched > 0 ? `, updated inventory for ${matched} item(s)` : '';
-              })()
+          const inventoryMsg = decrementedCount > 0
+            ? `, updated inventory for ${decrementedCount} item(s)`
             : '';
           const linkedCount = newSales.filter(s => s.eventId).length;
           const eventMsg = linkedCount > 0 ? `, linked ${linkedCount} to events` : '';

@@ -2,6 +2,19 @@
 
 ## Pending Ideas for enhancements
 
+### Organization & Suite Structure
+- [ ] Category, Collection/Series & Suite Reorganization
+  - **Product Categories vs. Collections/Series:**
+    - Shift default retail categories toward product types (`Articulated / Flexi`, `Fidgets`, `Desk & Tech`, `Home & Planters`, `Keychains`, `Gaming`, `Seasonal`, `Custom`) to pair cleanly with per-category low-stock thresholds
+    - Add optional `collection` / `series` field on Inventory items (and Estimates) for designer lineups (e.g. `Skelly Dinos`, `Crystal Dragons`) with a `Group by: Category | Collection` view/filter in Inventory
+  - **Separate Physical Stock from Financial Expenses:**
+    - Move Filaments and Non-3D Components/Packaging (`library.inventory`) under **Inventory** (`Products` | `Filaments` | `Components & Packaging`)
+    - Keep **Expenses** strictly for financial overhead (subscriptions, event booth fees, postage/shipping, misc expenses)
+    - Consider grouping top-level nav by workflow stage (`Dashboard`, `Pricing`, `Inventory`, `Events & Sales`, `Expenses & Settings`)
+  - **Shipping & Sales Analytics:**
+    - Add separate shipping fields on Sales (`shippingCharged`, `shippingCost`, fulfillment status) so postage doesn't skew product unit margins
+    - Roll up Dashboard "Profit by Category" from actual Sales linked to Inventory items (in addition to Estimates)
+
 ### Events & Sales
 - [x] Sales tracker — dedicated Sales tab, separate from Estimates
   - Log Sale form with inventory item search, auto-fill price, qty, payment method
