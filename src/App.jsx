@@ -23,6 +23,7 @@ import LandingPage from './components/LandingPage';
 import UpgradePrompt from './components/UpgradePrompt';
 import SignupPrompt from './components/SignupPrompt';
 import FreshStartPrompt from './components/FreshStartPrompt';
+import SpawnInventoryModal from './components/SpawnInventoryModal';
 
 import { supabase } from './supabaseClient';
 import generateUniqueId from './utils/idGenerator';
@@ -319,6 +320,7 @@ const App = () => {
   });
   const [editingJobId, setEditingJobId] = useState(null);
   const [reEvaluatePartId, setReEvaluatePartId] = useState(null);
+  const [spawnModalOpen, setSpawnModalOpen] = useState(false);
   const [requests, setRequests] = useState([]);
   const [toast, setToast] = useState(null);
   const [showAuth, setShowAuth] = useState(false);
@@ -549,7 +551,25 @@ const App = () => {
     saveToSupabase(newLib, newHist);
   };
 
-    const handleLogProduction = async () => {
+  const buildEstimateEntry = (finalPrice) => ({
+    id: generateUniqueId(),
+    date: new Date().toLocaleDateString(),
+    quoteNo: `Q-${library.nextQuoteNo}`,
+    name: job.name || "Untitled Project",
+    category: job.category || "",
+    unitPrice: finalPrice,
+    landedPrice: finalPrice,
+    priceByProfitMargin: stats.priceByProfitMargin,
+    priceByHourlyRate: stats.priceByHourlyRate,
+    priceByMaterialMultiplier: stats.priceByMaterialMultiplier,
+    costPerItem: stats.costPerItem,
+    notes: job.notes,
+    requestId: job.requestId || null,
+    status: job.requestId ? 'quoted' : 'draft',
+    details: { ...job }
+  });
+
+  const handleLogProduction = async () => {
     // Check if guest mode - prompt to sign up
     if (guestMode) {
       setSignupPrompt('save');
@@ -563,23 +583,7 @@ const App = () => {
     }
 
     const finalPrice = job.landedPrice ?? stats.priceByProfitMargin;
-    const newEntry = {
-      id: generateUniqueId(),
-      date: new Date().toLocaleDateString(),
-      quoteNo: `Q-${library.nextQuoteNo}`,
-      name: job.name || "Untitled Project",
-      category: job.category || "",
-      unitPrice: finalPrice,
-      landedPrice: finalPrice,
-      priceByProfitMargin: stats.priceByProfitMargin,
-      priceByHourlyRate: stats.priceByHourlyRate,
-      priceByMaterialMultiplier: stats.priceByMaterialMultiplier,
-      costPerItem: stats.costPerItem,
-      notes: job.notes,
-      requestId: job.requestId || null,
-      status: job.requestId ? 'quoted' : 'draft',
-      details: { ...job }
-    };
+    const newEntry = buildEstimateEntry(finalPrice);
 
     let updatedLibrary = { ...library, nextQuoteNo: library.nextQuoteNo + 1 };
 
@@ -646,6 +650,95 @@ const App = () => {
     setEditingJobId(null);
     setJob(getDefaultJob(library));
     showToast("Job updated!");
+  };
+
+  const handleSpawnToInventory = async ({ items, saveEstimate }) => {
+    if (!items || items.length === 0) return;
+
+    let nextHistory = history;
+    let nextQuoteNo = library.nextQuoteNo;
+    let savedEstimateId = null;
+
+    if (saveEstimate) {
+      if (guestMode) {
+        setSpawnModalOpen(false);
+        setSignupPrompt('save');
+        return;
+      }
+      if (history.length >= tierLimits.maxHistory) {
+        setSpawnModalOpen(false);
+        setUpgradePrompt('history');
+        return;
+      }
+      const finalPrice = job.landedPrice ?? stats.priceByProfitMargin;
+      const newEntry = buildEstimateEntry(finalPrice);
+      savedEstimateId = newEntry.id;
+      nextHistory = [newEntry, ...history];
+      nextQuoteNo += 1;
+    }
+
+    const nextParts = [...(library.printedParts || [])];
+    const nextCategories = [...(library.categories || [])];
+    const baseId = generateUniqueId();
+
+    items.forEach((item, idx) => {
+      if (item.category && !nextCategories.some(c => c.toLowerCase() === item.category.toLowerCase())) {
+        nextCategories.push(item.category);
+      }
+
+      const existingIdx = nextParts.findIndex(
+        p => (p.name || '').trim().toLowerCase() === item.name.toLowerCase()
+      );
+
+      if (existingIdx > -1) {
+        nextParts[existingIdx] = {
+          ...nextParts[existingIdx],
+          qty: (nextParts[existingIdx].qty || 0) + item.qty,
+          sellingPrice: item.sellingPrice,
+          unitPrice: item.sellingPrice,
+          costPerItem: item.costPerItem,
+          category: item.category || nextParts[existingIdx].category || "",
+          details: { ...job },
+          ...(savedEstimateId ? { estimateId: savedEstimateId } : {}),
+        };
+      } else {
+        nextParts.push({
+          id: baseId + idx,
+          name: item.name,
+          category: item.category,
+          qty: item.qty,
+          sellingPrice: item.sellingPrice,
+          unitPrice: item.sellingPrice,
+          costPerItem: item.costPerItem,
+          details: { ...job },
+          ...(savedEstimateId ? { estimateId: savedEstimateId } : {}),
+        });
+      }
+    });
+
+    saveToDisk(
+      {
+        ...library,
+        nextQuoteNo,
+        printedParts: nextParts,
+        categories: nextCategories,
+      },
+      nextHistory
+    );
+
+    if (saveEstimate && job.requestId) {
+      await supabase
+        .from('quote_requests')
+        .update({ status: 'quoted' })
+        .eq('id', job.requestId);
+      loadRequests(session?.user?.id);
+    }
+
+    setReEvaluatePartId(null);
+    setSpawnModalOpen(false);
+    showToast(
+      `Added ${items.length} ${items.length === 1 ? 'item' : 'items'} to inventory${saveEstimate ? ' & saved estimate!' : '!'}`
+    );
   };
 
   const handleCancelEdit = () => {
@@ -767,6 +860,21 @@ const App = () => {
             setGuestMode(false);
             setShowAuth(true);
           }}
+        />
+      )}
+
+      {/* Spawn Inventory Item(s) modal */}
+      {spawnModalOpen && (
+        <SpawnInventoryModal
+          job={job}
+          finalPrice={job.landedPrice ?? stats.priceByProfitMargin}
+          costPerItem={stats.costPerItem}
+          categories={library.categories || []}
+          printedParts={library.printedParts || []}
+          showSaveEstimateOption={!editingJobId}
+          defaultSaveEstimate={!guestMode && !editingJobId && history.length < tierLimits.maxHistory}
+          onClose={() => setSpawnModalOpen(false)}
+          onConfirm={handleSpawnToInventory}
         />
       )}
 
@@ -1153,6 +1261,13 @@ const App = () => {
                     Save Estimate
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setSpawnModalOpen(true)}
+                  className="mt-3 w-full py-3.5 bg-white/15 hover:bg-white/25 border border-white/25 text-white rounded-2xl font-black text-[10px] uppercase tracking-[0.25em] transition-all flex items-center justify-center gap-2"
+                >
+                  <Box size={14} /> Add to Inventory
+                </button>
               </div>
             </div>
           </div>
