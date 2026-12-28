@@ -5,7 +5,7 @@ import Tooltip from './Tooltip';
 import FileImportCard from './FileImportCard';
 import { getJobPlates, getTotalJobHours } from '../utils/plateUtils';
 
-const CalculatorTab = ({ job, setJob, library, stats, requests = [] }) => {
+const CalculatorTab = ({ job, setJob, library, saveToDisk, stats, requests = [] }) => {
   const [costView, setCostView] = useState('total');
   const update = (field, val) => setJob({ ...job, [field]: val });
   
@@ -109,7 +109,7 @@ const CalculatorTab = ({ job, setJob, library, stats, requests = [] }) => {
       </div>
 
       {/* 3MF / STL / G-CODE FILE IMPORTER */}
-      <FileImportCard job={job} setJob={setJob} library={library} />
+      <FileImportCard job={job} setJob={setJob} library={library} saveToDisk={saveToDisk} />
 
       {/* SECTION 1: CORE PROJECT DETAILS */}
       <div>

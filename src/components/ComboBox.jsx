@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { formatFilamentLabel } from '../utils/filamentPresets';
 
 const ComboBox = ({ items = [], value, onChange, placeholder, formatLabel }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -7,7 +8,7 @@ const ComboBox = ({ items = [], value, onChange, placeholder, formatLabel }) => 
 
   const getLabel = (item) => {
     if (formatLabel) return formatLabel(item);
-    return item.colorName ? `${item.name} (${item.colorName})` : item.name;
+    return formatFilamentLabel(item);
   };
 
   const selectedItem = items.find(item => String(item.id) === String(value));
@@ -25,10 +26,14 @@ const ComboBox = ({ items = [], value, onChange, placeholder, formatLabel }) => 
     };
   }, [wrapperRef]);
 
-  const filteredItems = items.filter(item =>
-    item.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (item.colorName && item.colorName.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const filteredItems = items.filter(item => {
+    const q = searchTerm.toLowerCase();
+    return (
+      (item.brand && item.brand.toLowerCase().includes(q)) ||
+      (item.name && item.name.toLowerCase().includes(q)) ||
+      (item.colorName && item.colorName.toLowerCase().includes(q))
+    );
+  });
 
   return (
     <div ref={wrapperRef} className="relative">

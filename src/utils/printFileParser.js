@@ -7,6 +7,7 @@
  */
 
 import { openZip } from './zipReader.js';
+import { formatFilamentLabel } from './filamentPresets.js';
 
 export const BAMBU_MODEL_MAP = {
   'BL-P001': 'Bambu Lab X1 Carbon',
@@ -190,6 +191,45 @@ const colorDistance = (rgb1, rgb2) => {
   return Math.sqrt(dr * dr + dg * dg + db * db);
 };
 
+const rgbToHslChroma = ([r, g, b]) => {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  const chroma = max - min;
+  if (chroma === 0) return [0, 0, l, 0];
+  const s = l > 0.5 ? chroma / (2 - max - min) : chroma / (max + min);
+  let h = 0;
+  if (max === rn) h = ((gn - bn) / chroma + (gn < bn ? 6 : 0)) * 60;
+  else if (max === gn) h = ((bn - rn) / chroma + 2) * 60;
+  else h = ((rn - gn) / chroma + 4) * 60;
+  return [h, s, l, chroma];
+};
+
+const isPerceptualColorMatch = (rgb1, rgb2) => {
+  if (!rgb1 || !rgb2) return false;
+  const dist = colorDistance(rgb1, rgb2);
+  const [h1, , l1, c1] = rgbToHslChroma(rgb1);
+  const [h2, , l2, c2] = rgbToHslChroma(rgb2);
+
+  // Neutral (black/gray/white) vs chromatic (colored) shouldn't cross-match (e.g. White vs Beige)
+  const neutral1 = c1 < 0.14 || l1 < 0.10 || l1 > 0.93;
+  const neutral2 = c2 < 0.14 || l2 < 0.10 || l2 > 0.93;
+  if (neutral1 !== neutral2) return false;
+
+  const lDiff = Math.abs(l1 - l2);
+  if (neutral1 && neutral2) {
+    return dist < 82 && lDiff <= 0.22;
+  }
+
+  const rawHDiff = Math.abs(h1 - h2);
+  const hDiff = Math.min(rawHDiff, 360 - rawHDiff);
+  // Require tight hue (<= 15deg) so Red never matches Copper/Orange and Blue never matches Teal
+  return dist < 70 && hDiff <= 15 && lDiff <= 0.25;
+};
+
 const guessColorNameFromRgb = (rgb) => {
   if (!rgb) return '';
   let best = '';
@@ -214,6 +254,7 @@ export const matchFilamentToLibrary = (filaments = [], detected = {}) => {
 
   const targetType = String(detected.type || '').toUpperCase().trim();
   const targetSettings = String(detected.settingsName || '').toLowerCase();
+  const targetVendor = String(detected.vendor || '').toLowerCase();
   const targetRgb = hexToRgb(detected.color);
   const guessedColorName = guessColorNameFromRgb(targetRgb);
 
@@ -222,59 +263,82 @@ export const matchFilamentToLibrary = (filaments = [], detected = {}) => {
 
   let bestFilament = filaments[0];
   let bestScore = -1;
+  let bestColorMatched = false;
 
   for (const f of filaments) {
     let score = 0;
+    const fBrand = String(f.brand || '').toLowerCase();
     const fName = String(f.name || '').toLowerCase();
     const fColorName = String(f.colorName || '').toLowerCase();
-    const fCombined = `${fName} ${fColorName}`;
+    const fBrandAndName = `${fBrand} ${fName}`.trim();
+    const fCombined = `${fBrandAndName} ${fColorName}`;
 
     // Material base type match (PLA, PETG, TPU, ABS, ASA, PA, PC)
     if (targetType) {
       const typeRegex = new RegExp(`\\b${targetType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-      if (typeRegex.test(fName)) {
+      if (typeRegex.test(fBrandAndName)) {
         score += 45;
-      } else if (fName.includes(targetType.toLowerCase())) {
+      } else if (fBrandAndName.includes(targetType.toLowerCase())) {
         score += 35;
       }
     }
 
     // Sub-type match (Matte, Silk, CF, etc.)
     for (const st of detectedSubTypes) {
-      if (fName.includes(st)) {
+      if (fBrandAndName.includes(st)) {
         score += 18;
       }
     }
 
-    // Color match via RGB hex distance
+    // Brand match when slicer profile or vendor specifies a non-generic manufacturer
+    if (fBrand && ((targetSettings && targetSettings.includes(fBrand)) || (targetVendor && targetVendor !== 'generic' && targetVendor.includes(fBrand)))) {
+      score += 16;
+    }
+
+    // Color match via perceptual HSL/chroma + RGB distance (prevents Red->Copper, White->Beige, etc.)
+    let colorMatched = false;
     const fRgb = hexToRgb(f.color);
     if (targetRgb && fRgb) {
       const dist = colorDistance(targetRgb, fRgb);
-      if (dist < 40) score += 45;
-      else if (dist < 85) score += 32;
-      else if (dist < 140) score += 18;
-      else if (dist < 200) score += 6;
+      if (isPerceptualColorMatch(targetRgb, fRgb)) {
+        colorMatched = true;
+        score += dist < 35 ? 45 : 32;
+      } else if (dist < 140) {
+        // Small tie-breaker so the temporary fallback is still the nearest spool, without counting as matched
+        score += 8;
+      } else if (dist < 200) {
+        score += 3;
+      }
     }
 
-    // Color name match (if hex wasn't exact or colorName describes it)
-    if (guessedColorName && fCombined.includes(guessedColorName)) {
-      score += 20;
+    // Color name match (e.g., if user named a spool "Red" without updating its hex swatch)
+    if (guessedColorName) {
+      const nameWordRegex = new RegExp(`\\b${guessedColorName}\\b`, 'i');
+      if (nameWordRegex.test(fCombined)) {
+        score += 24;
+        colorMatched = true;
+      }
     }
 
     if (score > bestScore) {
       bestScore = score;
       bestFilament = f;
+      bestColorMatched = colorMatched;
     }
   }
 
-  const confidence = bestScore >= 65 ? 'high' : bestScore >= 30 ? 'medium' : 'low';
-  const label = bestFilament.colorName
-    ? `${bestFilament.name} (${bestFilament.colorName})`
-    : bestFilament.name;
+  // If the 3MF specified a color hex, require a reasonable color match for 'high'/'medium' confidence
+  // so missing colors (e.g. Orange PLA when you only own Black PLA) are reliably flagged as 'low'.
+  let confidence;
+  if (targetRgb && !bestColorMatched) {
+    confidence = 'low';
+  } else {
+    confidence = bestScore >= 65 ? 'high' : bestScore >= 30 ? 'medium' : 'low';
+  }
 
   return {
     filamentId: bestFilament.id,
-    matchedName: label,
+    matchedName: formatFilamentLabel(bestFilament),
     confidence,
   };
 };
@@ -993,6 +1057,9 @@ const parseBambuProjectSettings = (jsonText) => {
     const densities = Array.isArray(data.filament_density)
       ? data.filament_density.map(v => parseFloat(v)).filter(v => !Number.isNaN(v) && v > 0)
       : [];
+    const costs = Array.isArray(data.filament_cost)
+      ? data.filament_cost.map(v => parseFloat(v))
+      : [];
     return {
       hasProjectSettings: true,
       printerModel: data.printer_model || data.printer_settings_id || '',
@@ -1002,6 +1069,8 @@ const parseBambuProjectSettings = (jsonText) => {
       enableSupport: data.enable_support === '1' || data.enable_support === true,
       smoothTimelapse: String(data.timelapse_type ?? '') === '1',
       filamentDensities: densities,
+      filamentCosts: costs,
+      filamentVendors: Array.isArray(data.filament_vendor) ? data.filament_vendor : [],
       filamentTypes: Array.isArray(data.filament_type) ? data.filament_type : [],
       filamentColors: Array.isArray(data.filament_colour) ? data.filament_colour : [],
       filamentSettingsIds: Array.isArray(data.filament_settings_id) ? data.filament_settings_id : [],
@@ -1088,6 +1157,8 @@ const parseBambuSliceInfo = (xmlText, projectSettings = {}, plateNames = new Map
         type: detectedType,
         color: attrs.color || projectSettings.filamentColors?.[slotIdx] || '',
         settingsName: projectSettings.filamentSettingsIds?.[slotIdx] || '',
+        vendor: projectSettings.filamentVendors?.[slotIdx] || '',
+        cost: Number.isFinite(projectSettings.filamentCosts?.[slotIdx]) ? projectSettings.filamentCosts[slotIdx] : null,
       });
     }
 
@@ -1099,6 +1170,8 @@ const parseBambuSliceInfo = (xmlText, projectSettings = {}, plateNames = new Map
         type: projectSettings.filamentTypes?.[0] || 'PLA',
         color: projectSettings.filamentColors?.[0] || '',
         settingsName: projectSettings.filamentSettingsIds?.[0] || '',
+        vendor: projectSettings.filamentVendors?.[0] || '',
+        cost: Number.isFinite(projectSettings.filamentCosts?.[0]) ? projectSettings.filamentCosts[0] : null,
       });
     }
 
@@ -1583,6 +1656,8 @@ export const parse3mfBuffer = async (arrayBuffer, filename = '') => {
           type: (projectSettings.filamentTypes?.[slotIdx] || primaryType).toUpperCase(),
           color: projectSettings.filamentColors?.[slotIdx] || '',
           settingsName: projectSettings.filamentSettingsIds?.[slotIdx] || '',
+          vendor: projectSettings.filamentVendors?.[slotIdx] || '',
+          cost: Number.isFinite(projectSettings.filamentCosts?.[slotIdx]) ? projectSettings.filamentCosts[slotIdx] : null,
         };
       });
 

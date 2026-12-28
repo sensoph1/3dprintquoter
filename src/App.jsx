@@ -1193,6 +1193,7 @@ const App = () => {
                 job={job}
                 setJob={setJob}
                 library={library}
+                saveToDisk={saveToDisk}
                 stats={stats}
                 requests={requests}
               />
