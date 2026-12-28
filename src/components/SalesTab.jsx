@@ -1,11 +1,21 @@
 import React, { useState } from 'react';
 import {
   ShoppingCart, Search, Trash2, ChevronDown, ChevronRight,
-  DollarSign, Hash, Tag, CreditCard
+  Edit2, Check, X
 } from 'lucide-react';
 import Accordion from './Accordion';
-import Tooltip from './Tooltip';
 import generateUniqueId from '../utils/idGenerator';
+
+const GENERIC_SALE_NAMES = new Set([
+  '',
+  'unknown item',
+  'custom amount',
+  'custom item',
+  'unnamed item',
+]);
+
+const isGenericSaleName = (name) =>
+  GENERIC_SALE_NAMES.has(String(name || '').trim().toLowerCase());
 
 const PAYMENT_METHODS = [
   { value: 'cash', label: 'Cash' },
@@ -24,6 +34,8 @@ const SalesTab = ({ library, saveToDisk }) => {
   const [onlyUnlinked, setOnlyUnlinked] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
   const [adjustStockOnLink, setAdjustStockOnLink] = useState(true);
+  const [editingSaleId, setEditingSaleId] = useState(null);
+  const [editSaleForm, setEditSaleForm] = useState(null);
 
   // Log Sale form state
   const [newSale, setNewSale] = useState({
@@ -124,7 +136,90 @@ const SalesTab = ({ library, saveToDisk }) => {
     if (window.confirm('Delete this sale record?')) {
       const updatedSales = sales.filter(s => s.id !== id);
       saveToDisk({ ...library, sales: updatedSales });
+      if (editingSaleId === id) {
+        setEditingSaleId(null);
+        setEditSaleForm(null);
+      }
     }
+  };
+
+  const startEditingSale = (sale) => {
+    setExpandedId(sale.id);
+    setEditingSaleId(sale.id);
+    setEditSaleForm({
+      itemName: sale.itemName || '',
+      date: sale.date || '',
+      quantity: sale.quantity ?? 1,
+      unitPrice: sale.unitPrice ?? 0,
+      paymentMethod: sale.paymentMethod || 'cash',
+      eventId: sale.eventId ? String(sale.eventId) : '',
+      notes: sale.notes || '',
+    });
+  };
+
+  const cancelEditingSale = () => {
+    setEditingSaleId(null);
+    setEditSaleForm(null);
+  };
+
+  const handleSaveSaleEdit = (sale) => {
+    if (!editSaleForm || !String(editSaleForm.itemName || '').trim()) return;
+
+    const oldQty = Math.max(1, parseInt(sale.quantity, 10) || 1);
+    const nextQty = Math.max(1, parseInt(editSaleForm.quantity, 10) || 1);
+    const nextUnitPrice = Math.max(0, parseFloat(editSaleForm.unitPrice) || 0);
+    const nextTotal = Math.round(nextQty * nextUnitPrice * 100) / 100;
+    const nextItemName = String(editSaleForm.itemName).trim();
+
+    const updatedSales = sales.map(s =>
+      s.id === sale.id
+        ? {
+            ...s,
+            ...(s.squareSource && !s.originalItemName && s.itemName !== nextItemName
+              ? { originalItemName: s.itemName }
+              : {}),
+            itemName: nextItemName,
+            date: String(editSaleForm.date || s.date || '').trim() || s.date,
+            quantity: nextQty,
+            unitPrice: nextUnitPrice,
+            total: nextTotal,
+            paymentMethod: editSaleForm.paymentMethod || s.paymentMethod,
+            eventId: editSaleForm.eventId ? parseInt(editSaleForm.eventId, 10) : null,
+            notes: String(editSaleForm.notes || '').trim(),
+          }
+        : s
+    );
+
+    // If linked to an inventory item and quantity changed, adjust stock by delta when enabled
+    let updatedParts = printedParts;
+    if (adjustStockOnLink && sale.inventoryId && nextQty !== oldQty) {
+      const qtyDelta = nextQty - oldQty;
+      updatedParts = printedParts.map(p =>
+        String(p.id) === String(sale.inventoryId)
+          ? { ...p, qty: Math.max(0, (p.qty || 0) - qtyDelta) }
+          : p
+      );
+    }
+
+    saveToDisk({ ...library, sales: updatedSales, printedParts: updatedParts });
+    setEditingSaleId(null);
+    setEditSaleForm(null);
+  };
+
+  const handleRenameToLinked = (sale, linkedPart) => {
+    if (!linkedPart || !linkedPart.name) return;
+    const updatedSales = sales.map(s =>
+      s.id === sale.id
+        ? {
+            ...s,
+            ...(s.squareSource && !s.originalItemName && s.itemName !== linkedPart.name
+              ? { originalItemName: s.itemName }
+              : {}),
+            itemName: linkedPart.name,
+          }
+        : s
+    );
+    saveToDisk({ ...library, sales: updatedSales });
   };
 
   const getEventName = (eventId) => {
@@ -204,8 +299,20 @@ const SalesTab = ({ library, saveToDisk }) => {
     if (String(newInventoryId ?? '') === String(sale.inventoryId ?? '')) return;
 
     const saleQty = Math.max(1, parseInt(sale.quantity) || 1);
+    const shouldAutoRename = matchedPart && isGenericSaleName(sale.itemName);
     const updatedSales = sales.map(s =>
-      s.id === sale.id ? { ...s, inventoryId: newInventoryId } : s
+      s.id === sale.id
+        ? {
+            ...s,
+            inventoryId: newInventoryId,
+            ...(shouldAutoRename
+              ? {
+                  ...(s.squareSource && !s.originalItemName ? { originalItemName: s.itemName } : {}),
+                  itemName: matchedPart.name,
+                }
+              : {}),
+          }
+        : s
     );
 
     let updatedParts = printedParts;
@@ -495,13 +602,155 @@ const SalesTab = ({ library, saveToDisk }) => {
                         </div>
                       </td>
                       <td className="p-6 text-right">
-                        {expandedId === sale.id ? <ChevronDown size={20} className="text-blue-600" /> : <ChevronRight size={20} className="text-slate-300" />}
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); startEditingSale(sale); }}
+                            title="Edit sale"
+                            className="p-1.5 rounded-lg text-slate-300 opacity-0 group-hover:opacity-100 hover:text-blue-600 hover:bg-blue-50 transition-all"
+                          >
+                            <Edit2 size={15} />
+                          </button>
+                          {expandedId === sale.id ? <ChevronDown size={20} className="text-blue-600" /> : <ChevronRight size={20} className="text-slate-300" />}
+                        </div>
                       </td>
                     </tr>
 
                     {expandedId === sale.id && (
                       <tr className="bg-slate-50/50">
                         <td colSpan="8" className="p-6 border-t border-slate-100">
+                          {editingSaleId === sale.id && editSaleForm ? (
+                            <div className="space-y-4" onClick={(e) => e.stopPropagation()}>
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-600">
+                                  Edit Sale Record
+                                </span>
+                                {linkedPart && linkedPart.name !== editSaleForm.itemName && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditSaleForm({ ...editSaleForm, itemName: linkedPart.name })}
+                                    className="text-[11px] font-bold text-blue-600 hover:underline"
+                                  >
+                                    Use linked product name ({linkedPart.name})
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+                                <div className="lg:col-span-4">
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Item Name</label>
+                                  <input
+                                    type="text"
+                                    value={editSaleForm.itemName}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, itemName: e.target.value })}
+                                    placeholder="Item name..."
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+
+                                <div className="lg:col-span-2">
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Date</label>
+                                  <input
+                                    type="text"
+                                    value={editSaleForm.date}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, date: e.target.value })}
+                                    placeholder="M/D/YYYY"
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+
+                                <div className="lg:col-span-2">
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Qty</label>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={editSaleForm.quantity}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, quantity: e.target.value })}
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+
+                                <div className="lg:col-span-2">
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Unit Price ($)</label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={editSaleForm.unitPrice}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, unitPrice: e.target.value })}
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+
+                                <div className="lg:col-span-2">
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Payment</label>
+                                  <select
+                                    value={editSaleForm.paymentMethod}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, paymentMethod: e.target.value })}
+                                    className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-700 outline-none"
+                                  >
+                                    {PAYMENT_METHODS.map(pm => (
+                                      <option key={pm.value} value={pm.value}>{pm.label}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                {events.length > 0 && (
+                                  <div>
+                                    <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Event</label>
+                                    <select
+                                      value={editSaleForm.eventId}
+                                      onChange={(e) => setEditSaleForm({ ...editSaleForm, eventId: e.target.value })}
+                                      className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700"
+                                    >
+                                      <option value="">No Event</option>
+                                      {events.map(event => (
+                                        <option key={event.id} value={event.id}>{event.name}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                )}
+                                <div className={events.length > 0 ? '' : 'sm:col-span-2'}>
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Notes</label>
+                                  <input
+                                    type="text"
+                                    value={editSaleForm.notes}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, notes: e.target.value })}
+                                    placeholder="Sale notes..."
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                                <div className="text-xs font-bold text-slate-500">
+                                  Updated Total:{' '}
+                                  <span className="text-base font-black text-blue-600">
+                                    ${((Math.max(1, parseInt(editSaleForm.quantity, 10) || 1)) * (Math.max(0, parseFloat(editSaleForm.unitPrice) || 0))).toFixed(2)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={cancelEditingSale}
+                                    className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-slate-200 text-slate-700 hover:bg-slate-300 text-xs font-black uppercase tracking-wider transition-colors"
+                                  >
+                                    <X size={13} /> Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!String(editSaleForm.itemName || '').trim()}
+                                    onClick={() => handleSaveSaleEdit(sale)}
+                                    className="inline-flex items-center gap-1 px-5 py-2 rounded-xl bg-blue-600 text-white hover:bg-blue-700 text-xs font-black uppercase tracking-wider shadow-xs transition-colors disabled:opacity-40"
+                                  >
+                                    <Check size={13} /> Save Changes
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
                           <div className="flex justify-between items-start gap-4">
                             <div className="space-y-4 flex-1">
                               <div className="flex flex-wrap gap-6 items-start">
@@ -528,7 +777,18 @@ const SalesTab = ({ library, saveToDisk }) => {
 
                                 {/* Inventory Link */}
                                 <div className="flex-1 min-w-[240px]">
-                                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 block mb-1">Link to Inventory Item</span>
+                                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                                    <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Link to Inventory Item</span>
+                                    {linkedPart && linkedPart.name !== sale.itemName && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); handleRenameToLinked(sale, linkedPart); }}
+                                        className="text-[10px] font-bold text-blue-600 hover:underline"
+                                      >
+                                        Rename sale to &ldquo;{linkedPart.name}&rdquo;
+                                      </button>
+                                    )}
+                                  </div>
                                   {!sale.inventoryId && suggested.length > 0 && (
                                     <div className="mb-2.5 space-y-1.5" onClick={(e) => e.stopPropagation()}>
                                       <span className="text-[10px] font-bold text-blue-600 block">
@@ -616,17 +876,35 @@ const SalesTab = ({ library, saveToDisk }) => {
                               {sale.squareOrderId && (
                                 <div>
                                   <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Square Order</span>
-                                  <p className="text-sm text-slate-600 mt-1 font-mono">{sale.squareOrderId}</p>
+                                  <p className="text-sm text-slate-600 mt-1 font-mono">
+                                    {sale.squareOrderId}
+                                    {sale.originalItemName && (
+                                      <span className="font-sans text-xs text-slate-400 ml-2">
+                                        (originally &ldquo;{sale.originalItemName}&rdquo;)
+                                      </span>
+                                    )}
+                                  </p>
                                 </div>
                               )}
                             </div>
-                            <button
-                              onClick={(e) => { e.stopPropagation(); deleteSale(sale.id); }}
-                              className="flex items-center gap-1 text-[9px] font-black uppercase text-red-400 hover:text-red-600 transition-colors"
-                            >
-                              <Trash2 size={12} /> Delete
-                            </button>
+                            <div className="flex flex-col items-end gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); startEditingSale(sale); }}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-600 hover:border-blue-400 hover:text-blue-600 transition-colors"
+                              >
+                                <Edit2 size={12} /> Edit Sale
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); deleteSale(sale.id); }}
+                                className="flex items-center gap-1 px-2 py-1 text-[9px] font-black uppercase text-red-400 hover:text-red-600 transition-colors"
+                              >
+                                <Trash2 size={12} /> Delete
+                              </button>
+                            </div>
                           </div>
+                          )}
                         </td>
                       </tr>
                     )}
