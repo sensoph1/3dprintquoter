@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { Calculator, FileText } from 'lucide-react';
+import { Calculator, FileText, Store } from 'lucide-react';
 import ComboBox from './ComboBox';
 import Tooltip from './Tooltip';
 import FileImportCard from './FileImportCard';
 import { getJobPlates, getTotalJobHours } from '../utils/plateUtils';
 
-const CalculatorTab = ({ job, setJob, library, saveToDisk, stats, requests = [] }) => {
+const CalculatorTab = ({ job, setJob, library, saveToDisk, stats, marketplaceChannels = [], marketplaceStats = null, requests = [] }) => {
   const [costView, setCostView] = useState('total');
   const update = (field, val) => setJob({ ...job, [field]: val });
   
@@ -537,6 +537,192 @@ const CalculatorTab = ({ job, setJob, library, saveToDisk, stats, requests = [] 
                   </Tooltip>
                 </>
               )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MARKETPLACE & SHIPPING FEES */}
+      {marketplaceStats && marketplaceChannels.length > 0 && (() => {
+        const channel = marketplaceStats.channel;
+        const isFreeShipping = job.freeShipping !== false;
+        const feeFormulaHint = `${marketplaceStats.totalPercent.toFixed(2).replace(/\.00$/, '')}%${
+          channel.feeOnShipping ? ' (on item + shipping)' : ' (on item)'
+        } + $${(channel.flatFee || 0).toFixed(2)} flat`;
+        return (
+          <div className="p-6 sm:p-8 bg-amber-50/60 rounded-[2rem] border border-amber-200/80 shadow-inner space-y-6">
+            <div className="flex flex-wrap justify-between items-center gap-3">
+              <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-700 flex items-center gap-2">
+                <Store size={14} className="text-amber-600" />
+                Marketplace &amp; Shipping Fees
+              </h4>
+              <span className="text-[10px] font-bold text-amber-700/80 bg-white/80 px-3 py-1 rounded-full border border-amber-200/70">
+                {channel.name}: {feeFormulaHint}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <Tooltip text="Choose an online marketplace or payment channel. Customize fee presets in Settings.">
+                  <label>Sales Channel</label>
+                </Tooltip>
+                <select
+                  className="w-full shadow-sm"
+                  value={job.marketplaceChannelId || channel.id}
+                  onChange={(e) => setJob({ ...job, marketplaceChannelId: e.target.value, marketplacePrice: null })}
+                >
+                  {marketplaceChannels.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.name} ({ch.percentFee}% + ${(ch.flatFee || 0).toFixed(2)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <Tooltip text="What the shipping label/postage actually costs you per item/order.">
+                  <label>Shipping Label Cost ($)</label>
+                </Tooltip>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className="w-full shadow-sm"
+                  value={job.shippingCost ?? 0}
+                  onChange={(e) => update('shippingCost', parseFloat(e.target.value) || 0)}
+                />
+              </div>
+
+              <div>
+                <Tooltip text="Free Shipping bakes your label cost into the listing price. Buyer Pays lets you charge shipping separately (Etsy/eBay still charge % fees on shipping).">
+                  <label>Shipping Mode</label>
+                </Tooltip>
+                <div className="grid grid-cols-2 bg-white p-1 rounded-xl border border-slate-200 shadow-sm h-[44px]">
+                  <button
+                    type="button"
+                    onClick={() => update('freeShipping', true)}
+                    className={`rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                      isFreeShipping ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-500 hover:bg-amber-50'
+                    }`}
+                  >
+                    Free Ship
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => update('freeShipping', false)}
+                    className={`rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                      !isFreeShipping ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-500 hover:bg-amber-50'
+                    }`}
+                  >
+                    Buyer Pays
+                  </button>
+                </div>
+              </div>
+
+              {!isFreeShipping ? (
+                <div>
+                  <Tooltip text="The shipping amount you charge the buyer at checkout.">
+                    <label>Buyer Shipping ($)</label>
+                  </Tooltip>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="w-full shadow-sm"
+                    value={job.buyerShipping ?? 0}
+                    onChange={(e) => update('buyerShipping', parseFloat(e.target.value) || 0)}
+                  />
+                </div>
+              ) : channel.supportsOffsiteAds ? (
+                <div>
+                  <Tooltip text="Etsy Offsite Ads adds 15% (under $10k/yr sales) or 12% (over $10k/yr) on orders driven by Etsy ads.">
+                    <label>Offsite Ads</label>
+                  </Tooltip>
+                  <select
+                    className="w-full shadow-sm"
+                    value={job.offsiteAdsRate ?? 0}
+                    onChange={(e) => update('offsiteAdsRate', parseFloat(e.target.value) || 0)}
+                  >
+                    <option value={0}>Off (0%)</option>
+                    <option value={12}>12% (&gt;$10k/yr)</option>
+                    <option value={15}>15% (Standard)</option>
+                  </select>
+                </div>
+              ) : (
+                <div className="flex items-end pb-2">
+                  <p className="text-[11px] font-semibold text-amber-800/70">
+                    Label cost is baked into your {channel.name} listing price.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {!isFreeShipping && channel.supportsOffsiteAds && (
+              <div className="max-w-xs">
+                <Tooltip text="Etsy Offsite Ads adds 15% (under $10k/yr sales) or 12% (over $10k/yr) on orders driven by Etsy ads.">
+                  <label>Offsite Ads</label>
+                </Tooltip>
+                <select
+                  className="w-full shadow-sm"
+                  value={job.offsiteAdsRate ?? 0}
+                  onChange={(e) => update('offsiteAdsRate', parseFloat(e.target.value) || 0)}
+                >
+                  <option value={0}>Off (0%)</option>
+                  <option value={12}>12% (&gt;$10k/yr)</option>
+                  <option value={15}>15% (Standard)</option>
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <Tooltip text={`Calculated as: ${feeFormulaHint} on $${marketplaceStats.activeListingPrice.toFixed(2)}${marketplaceStats.chargedShipping > 0 ? ` + $${marketplaceStats.chargedShipping.toFixed(2)} shipping` : ''}`}>
+                <div className="flex justify-between items-center bg-white/75 rounded-xl py-3.5 px-5">
+                  <span className="text-[11px] uppercase font-bold text-amber-700 tracking-wide">
+                    {channel.name} Fees ({marketplaceStats.totalPercent.toFixed(2).replace(/\.00$/, '')}% + ${(channel.flatFee || 0).toFixed(2)})
+                  </span>
+                  <span className="text-lg font-black text-amber-900">-${marketplaceStats.totalFees.toFixed(2)}</span>
+                </div>
+              </Tooltip>
+
+              {(marketplaceStats.actualShipping > 0 || marketplaceStats.chargedShipping > 0) && (
+                <Tooltip text={isFreeShipping ? 'Your shipping label cost covered by the listing price.' : 'Shipping charged to buyer minus your actual label cost.'}>
+                  <div className="flex justify-between items-center bg-white/75 rounded-xl py-3.5 px-5">
+                    <span className="text-[11px] uppercase font-bold text-amber-700 tracking-wide">
+                      {isFreeShipping ? 'Free Shipping Label Cost' : `Shipping (Charged $${marketplaceStats.chargedShipping.toFixed(2)} − Label $${marketplaceStats.actualShipping.toFixed(2)})`}
+                    </span>
+                    <span className="text-lg font-black text-amber-900">
+                      {isFreeShipping
+                        ? `-$${marketplaceStats.actualShipping.toFixed(2)}`
+                        : `${marketplaceStats.chargedShipping - marketplaceStats.actualShipping >= 0 ? '+' : '-'}$${Math.abs(marketplaceStats.chargedShipping - marketplaceStats.actualShipping).toFixed(2)}`}
+                    </span>
+                  </div>
+                </Tooltip>
+              )}
+
+              <Tooltip text="What lands in your bank after marketplace fees and shipping label cost (before print cost).">
+                <div className="flex justify-between items-center bg-white/75 rounded-xl py-3.5 px-5">
+                  <span className="text-[11px] uppercase font-bold text-amber-700 tracking-wide">
+                    Net Payout (After Fees &amp; Ship)
+                  </span>
+                  <span className="text-lg font-black text-slate-800">${marketplaceStats.netPayout.toFixed(2)}</span>
+                </div>
+              </Tooltip>
+
+              <Tooltip text="Net Payout minus Cost Per Item — compared against your Direct/In-Person profit.">
+                <div className="flex justify-between items-center bg-white rounded-xl py-4 px-5 border border-amber-200/80">
+                  <div>
+                    <span className="text-[11px] uppercase font-bold text-amber-700 tracking-wide block">
+                      Net Profit on {channel.name}
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-400">
+                      Direct profit: ${marketplaceStats.directProfit.toFixed(2)} • Online margin: {marketplaceStats.netMarginPercent.toFixed(1)}%
+                    </span>
+                  </div>
+                  <span className={`text-xl font-black ${marketplaceStats.netProfit < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                    ${marketplaceStats.netProfit.toFixed(2)}
+                  </span>
+                </div>
+              </Tooltip>
             </div>
           </div>
         );

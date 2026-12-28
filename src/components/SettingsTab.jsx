@@ -1,11 +1,13 @@
 import React, { useState, useRef } from 'react';
-import { Settings, DollarSign, Database, Home, Percent, Zap, Upload, Download, Plus, Trash2, Cloud, Edit2, Check, X, Cpu, Gauge, HardDrive, Tag, ChevronDown, AlertTriangle, FileSpreadsheet, FileText, FileJson, UploadCloud, Calendar } from 'lucide-react';
+import { Settings, DollarSign, Database, Home, Percent, Zap, Upload, Download, Plus, Trash2, Cloud, Edit2, Check, X, Cpu, Gauge, HardDrive, Tag, ChevronDown, AlertTriangle, FileSpreadsheet, FileText, FileJson, UploadCloud, Calendar, Store, RotateCcw } from 'lucide-react';
 import Tooltip from './Tooltip';
 import Accordion from './Accordion';
 import SquareIntegration from './SquareIntegration';
 import AnnualSummaryModal from './AnnualSummaryModal';
 import CategoryManager from './CategoryManager';
 import { supabase } from '../supabaseClient';
+import { DEFAULT_MARKETPLACE_CHANNELS, getMarketplaceChannels } from '../utils/marketplaceFees';
+import generateUniqueId from '../utils/idGenerator';
 import {
   downloadCSV,
   formatSalesCSV,
@@ -40,6 +42,241 @@ const InputBlock = ({ label, icon: Icon, type = "text", value, onChange, prefix 
     </div>
   </div>
 );
+
+const MarketplaceChannelsManager = ({ library, saveToDisk }) => {
+  const channels = getMarketplaceChannels(library);
+  const [editingId, setEditingId] = useState(null);
+  const [editData, setEditData] = useState({});
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newChannel, setNewChannel] = useState({
+    name: '',
+    percentFee: '',
+    flatFee: '',
+    feeOnShipping: true,
+    notes: '',
+  });
+
+  const persistChannels = (nextChannels) => {
+    saveToDisk({ ...library, marketplaceChannels: nextChannels });
+  };
+
+  const handleAdd = () => {
+    if (!newChannel.name.trim()) return;
+    const id = `${newChannel.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${generateUniqueId()}`;
+    const created = {
+      id,
+      name: newChannel.name.trim(),
+      percentFee: Math.max(0, parseFloat(newChannel.percentFee) || 0),
+      flatFee: Math.max(0, parseFloat(newChannel.flatFee) || 0),
+      feeOnShipping: Boolean(newChannel.feeOnShipping),
+      supportsOffsiteAds: false,
+      notes: newChannel.notes.trim(),
+    };
+    persistChannels([...channels, created]);
+    setNewChannel({ name: '', percentFee: '', flatFee: '', feeOnShipping: true, notes: '' });
+    setShowAddForm(false);
+  };
+
+  const saveEdit = () => {
+    if (!String(editData.name || '').trim()) return;
+    const updated = channels.map((ch) =>
+      ch.id === editingId
+        ? {
+            ...ch,
+            name: String(editData.name).trim(),
+            percentFee: Math.max(0, parseFloat(editData.percentFee) || 0),
+            flatFee: Math.max(0, parseFloat(editData.flatFee) || 0),
+            feeOnShipping: Boolean(editData.feeOnShipping),
+            notes: String(editData.notes || '').trim(),
+          }
+        : ch
+    );
+    persistChannels(updated);
+    setEditingId(null);
+  };
+
+  const handleDelete = (ch) => {
+    if (channels.length <= 1) return;
+    if (window.confirm(`Remove "${ch.name}" fee preset?`)) {
+      persistChannels(channels.filter((c) => c.id !== ch.id));
+    }
+  };
+
+  const handleResetDefaults = () => {
+    if (window.confirm('Reset marketplace fee presets back to defaults (Etsy, Shopify, eBay, Square)?')) {
+      persistChannels(DEFAULT_MARKETPLACE_CHANNELS);
+      setEditingId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-amber-700 bg-amber-50 w-fit px-3 py-1 rounded-full">
+          <Store size={12} /> Sales Channels &amp; Fee Rates
+        </div>
+        <button
+          type="button"
+          onClick={handleResetDefaults}
+          className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-blue-600 transition-colors"
+        >
+          <RotateCcw size={11} /> Reset Defaults
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3">
+        {channels.map((ch) => (
+          <div key={ch.id} className="p-4 sm:p-5 bg-slate-50/70 rounded-[1.5rem] border border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            {editingId === ch.id ? (
+              <div className="flex flex-1 flex-wrap gap-2.5 items-center">
+                <input
+                  className="flex-1 min-w-[140px] px-3.5 py-2.5 bg-white rounded-xl border border-slate-200 font-bold text-sm outline-none"
+                  value={editData.name}
+                  onChange={(e) => setEditData({ ...editData, name: e.target.value })}
+                  placeholder="Channel Name"
+                />
+                <div className="flex items-center gap-1 bg-white px-3 py-1 rounded-xl border border-slate-200">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input-nested w-16 py-1.5 bg-transparent font-bold text-sm"
+                    value={editData.percentFee}
+                    onChange={(e) => setEditData({ ...editData, percentFee: e.target.value })}
+                  />
+                  <span className="text-slate-400 font-bold text-xs">%</span>
+                </div>
+                <div className="flex items-center gap-1 bg-white px-3 py-1 rounded-xl border border-slate-200">
+                  <span className="text-slate-400 font-bold text-xs">$</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input-nested w-16 py-1.5 bg-transparent font-bold text-sm"
+                    value={editData.flatFee}
+                    onChange={(e) => setEditData({ ...editData, flatFee: e.target.value })}
+                  />
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 cursor-pointer px-2">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editData.feeOnShipping)}
+                    onChange={(e) => setEditData({ ...editData, feeOnShipping: e.target.checked })}
+                    className="w-3.5 h-3.5 rounded"
+                  />
+                  Fee on shipping
+                </label>
+                <div className="flex gap-1 ml-auto">
+                  <button type="button" onClick={saveEdit} className="p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700"><Check size={15} /></button>
+                  <button type="button" onClick={() => setEditingId(null)} className="p-2.5 bg-slate-200 text-slate-600 rounded-xl hover:bg-slate-300"><X size={15} /></button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-black text-slate-800 text-sm">{ch.name}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 text-[10px] font-black">
+                      {ch.percentFee}% + ${(ch.flatFee || 0).toFixed(2)}
+                    </span>
+                    {ch.feeOnShipping && (
+                      <span className="text-[10px] font-bold text-slate-400">incl. shipping</span>
+                    )}
+                  </div>
+                  {ch.notes && (
+                    <p className="text-[11px] text-slate-400 font-medium mt-0.5">{ch.notes}</p>
+                  )}
+                </div>
+                <div className="flex gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => { setEditingId(ch.id); setEditData(ch); }}
+                    className="p-2.5 text-slate-400 hover:text-blue-600 hover:bg-white rounded-xl transition-all"
+                  >
+                    <Edit2 size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(ch)}
+                    disabled={channels.length <= 1}
+                    className="p-2.5 text-slate-400 hover:text-red-500 hover:bg-white rounded-xl transition-all disabled:opacity-30"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {showAddForm ? (
+        <div className="p-5 bg-slate-50 rounded-[1.5rem] border border-slate-200/80 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-black uppercase tracking-widest text-blue-600">New Sales Channel</span>
+            <button type="button" onClick={() => setShowAddForm(false)} className="text-slate-400 hover:text-slate-600"><X size={15} /></button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+            <input
+              placeholder="Channel Name (e.g. TikTok Shop)"
+              value={newChannel.name}
+              onChange={(e) => setNewChannel({ ...newChannel, name: e.target.value })}
+              className="sm:col-span-5 px-4 py-3 bg-white border border-slate-200 rounded-xl text-sm font-bold outline-none"
+            />
+            <div className="sm:col-span-2 flex items-center gap-1 px-3 bg-white border border-slate-200 rounded-xl">
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="Fee %"
+                value={newChannel.percentFee}
+                onChange={(e) => setNewChannel({ ...newChannel, percentFee: e.target.value })}
+                className="input-nested w-full py-3 bg-transparent text-sm font-bold outline-none"
+              />
+              <span className="text-slate-400 font-bold text-xs">%</span>
+            </div>
+            <div className="sm:col-span-2 flex items-center gap-1 px-3 bg-white border border-slate-200 rounded-xl">
+              <span className="text-slate-400 font-bold text-xs">$</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="Flat"
+                value={newChannel.flatFee}
+                onChange={(e) => setNewChannel({ ...newChannel, flatFee: e.target.value })}
+                className="input-nested w-full py-3 bg-transparent text-sm font-bold outline-none"
+              />
+            </div>
+            <label className="sm:col-span-3 inline-flex items-center gap-2 text-xs font-bold text-slate-600 cursor-pointer px-2">
+              <input
+                type="checkbox"
+                checked={newChannel.feeOnShipping}
+                onChange={(e) => setNewChannel({ ...newChannel, feeOnShipping: e.target.checked })}
+                className="w-4 h-4 rounded"
+              />
+              Fee on shipping
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={handleAdd}
+            className="w-full py-3 bg-slate-900 text-white rounded-xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-800 transition-all"
+          >
+            Save Channel Preset
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setShowAddForm(true)}
+          className="w-full py-3.5 bg-blue-50 text-blue-600 rounded-2xl font-bold text-xs uppercase tracking-wider hover:bg-blue-100 transition-all flex items-center justify-center gap-1.5"
+        >
+          <Plus size={14} /> Add Custom Sales Channel
+        </button>
+      )}
+    </div>
+  );
+};
 
 const HardwareFleet = ({ library, saveToDisk }) => {
   const [newPrinter, setNewPrinter] = useState({ name: '', makeModel: '', watts: 300, cost: 0, hoursOfLife: 0 });
@@ -424,6 +661,10 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
               </Tooltip>
             </div>
           </div>
+        </Accordion>
+
+        <Accordion title="Marketplace Fee Presets">
+          <MarketplaceChannelsManager library={library} saveToDisk={saveToDisk} />
         </Accordion>
 
         <Accordion title="Categories">

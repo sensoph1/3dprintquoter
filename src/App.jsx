@@ -28,6 +28,7 @@ import SpawnInventoryModal from './components/SpawnInventoryModal';
 import { supabase } from './supabaseClient';
 import generateUniqueId from './utils/idGenerator';
 import { getJobPlates, getTotalJobHours } from './utils/plateUtils';
+import { getMarketplaceChannels, calculateMarketplacePricing } from './utils/marketplaceFees';
 
 const ensureNumber = (value, defaultValue = 0) => {
   const num = parseFloat(value);
@@ -308,7 +309,13 @@ const App = () => {
       profitMargin: 20,
       rounding: ensureNumber(library.rounding, 1),
       requestId: null,
-      landedPrice: null
+      landedPrice: null,
+      marketplaceChannelId: 'etsy',
+      offsiteAdsRate: 0,
+      shippingCost: 0,
+      freeShipping: true,
+      buyerShipping: 0,
+      marketplacePrice: null
     };
   };
 
@@ -541,6 +548,23 @@ const App = () => {
     costPerItem: costPerItem,
     materialCostPerItemAdvanced: materialCostPerItemAdvanced
   };
+
+  const marketplaceChannels = getMarketplaceChannels(library);
+  const selectedMarketplaceChannel =
+    marketplaceChannels.find(c => c.id === (job.marketplaceChannelId || 'etsy')) ||
+    marketplaceChannels[0];
+  const directTargetPrice = job.landedPrice ?? stats.priceByProfitMargin;
+  const marketplaceStats = calculateMarketplacePricing({
+    directPrice: directTargetPrice,
+    costPerItem: stats.costPerItem,
+    channel: selectedMarketplaceChannel,
+    offsiteAdsRate: ensureNumber(job.offsiteAdsRate, 0),
+    shippingCost: ensureNumber(job.shippingCost, 0),
+    freeShipping: job.freeShipping !== false,
+    buyerShipping: ensureNumber(job.buyerShipping, 0),
+    customListingPrice: job.marketplacePrice,
+    rounding,
+  });
 
   const saveToDisk = (newLib, newHist = history) => {
     setLibrary(newLib);
@@ -1195,6 +1219,8 @@ const App = () => {
                 library={library}
                 saveToDisk={saveToDisk}
                 stats={stats}
+                marketplaceChannels={marketplaceChannels}
+                marketplaceStats={marketplaceStats}
                 requests={requests}
               />
             </div>
@@ -1232,20 +1258,89 @@ const App = () => {
                     <span className="text-[9px] font-black uppercase tracking-widest block mb-1 opacity-40">Material Cost (x{job.materialCostMultiplier})</span>
                     <h2 className="text-2xl sm:text-3xl font-black tabular-nums">${stats.priceByMaterialMultiplier.toFixed(2)}</h2>
                   </div>
-                  <div className="bg-white rounded-[2rem] p-6">
-                    <span className="text-[9px] font-black uppercase tracking-widest block mb-1 text-blue-400">Landed Price</span>
-                    <div className="flex items-baseline text-blue-600">
-                      <span className="text-2xl sm:text-3xl font-black">$</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={job.landedPrice ?? ''}
-                        onChange={(e) => setJob({ ...job, landedPrice: e.target.value === '' ? null : parseFloat(e.target.value) })}
-                        placeholder={stats.priceByProfitMargin.toFixed(2)}
-                        className="landed-price-input font-black tabular-nums text-blue-600 placeholder:text-blue-300"
-                      />
-                    </div>
-                  </div>
+                  {(() => {
+                    const directNetProfit = directTargetPrice - stats.costPerItem;
+                    const directMarginPct = directTargetPrice > 0 ? (directNetProfit / directTargetPrice) * 100 : 0;
+                    const onlineSurcharge = marketplaceStats.activeListingPrice - directTargetPrice;
+                    const profitDelta = marketplaceStats.netProfit - directNetProfit;
+                    return (
+                      <>
+                        <div className="bg-white rounded-[2rem] p-6">
+                          <span className="text-[9px] font-black uppercase tracking-widest block mb-1 text-blue-400">Landed Price (In-Person)</span>
+                          <div className="flex items-baseline text-blue-600">
+                            <span className="text-2xl sm:text-3xl font-black">$</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={job.landedPrice ?? ''}
+                              onChange={(e) => setJob({ ...job, landedPrice: e.target.value === '' ? null : parseFloat(e.target.value) })}
+                              placeholder={stats.priceByProfitMargin.toFixed(2)}
+                              className="landed-price-input font-black tabular-nums text-blue-600 placeholder:text-blue-300"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-2 text-[10px] font-bold text-slate-400">
+                            <span>Cost ${stats.costPerItem.toFixed(2)}</span>
+                            <span className={directNetProfit < 0 ? 'text-red-600 font-black' : 'text-emerald-600 font-black'}>
+                              • Net ${directNetProfit.toFixed(2)} ({directMarginPct.toFixed(0)}%)
+                            </span>
+                          </div>
+                        </div>
+                        <div className="bg-amber-50 border-2 border-amber-200/90 rounded-[2rem] p-6">
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <span className="text-[9px] font-black uppercase tracking-widest text-amber-700 truncate">
+                              If Selling on {selectedMarketplaceChannel.name}
+                            </span>
+                            {marketplaceStats.hasCustomOverride && (
+                              <button
+                                type="button"
+                                onClick={() => setJob({ ...job, marketplacePrice: null })}
+                                className="text-[9px] font-black uppercase tracking-wider text-amber-800 bg-amber-200/80 hover:bg-amber-200 px-2 py-0.5 rounded-full transition-colors shrink-0"
+                              >
+                                Match In-Person (${marketplaceStats.recommendedListingPrice.toFixed(0)})
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-baseline text-amber-800">
+                            <span className="text-2xl sm:text-3xl font-black">$</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={job.marketplacePrice ?? ''}
+                              onChange={(e) => setJob({ ...job, marketplacePrice: e.target.value === '' ? null : parseFloat(e.target.value) })}
+                              placeholder={marketplaceStats.recommendedListingPrice.toFixed(2)}
+                              className="landed-price-input font-black tabular-nums text-amber-800 placeholder:text-amber-500/70"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-2 text-[10px] font-bold text-amber-800/80">
+                            <span>Fees -${marketplaceStats.totalFees.toFixed(2)}</span>
+                            {marketplaceStats.actualShipping > 0 && (
+                              <span>
+                                • {marketplaceStats.freeShipping
+                                  ? `Free Ship -$${marketplaceStats.actualShipping.toFixed(2)}`
+                                  : `Ship +$${marketplaceStats.chargedShipping.toFixed(2)} / -$${marketplaceStats.actualShipping.toFixed(2)}`}
+                              </span>
+                            )}
+                            <span className={marketplaceStats.netProfit < 0 ? 'text-red-600 font-black' : 'text-emerald-700 font-black'}>
+                              • Net ${marketplaceStats.netProfit.toFixed(2)} ({marketplaceStats.netMarginPercent.toFixed(0)}%)
+                            </span>
+                          </div>
+                          {directTargetPrice > 0 && (
+                            <div className="mt-1.5 text-[10px] font-bold">
+                              {!marketplaceStats.hasCustomOverride ? (
+                                <span className="text-amber-700/80">
+                                  {onlineSurcharge >= 0 ? `+$${onlineSurcharge.toFixed(2)}` : `-$${Math.abs(onlineSurcharge).toFixed(2)}`} surcharge • Matches in-person profit
+                                </span>
+                              ) : (
+                                <span className={profitDelta < -0.01 ? 'text-red-600' : 'text-emerald-700'}>
+                                  {profitDelta >= 0 ? `+$${profitDelta.toFixed(2)}` : `-$${Math.abs(profitDelta).toFixed(2)}`} vs. in-person profit
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
                 <div className="mt-8"></div>
                 {editingJobId ? (
