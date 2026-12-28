@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Calculator, FileText } from 'lucide-react';
 import ComboBox from './ComboBox';
 import Tooltip from './Tooltip';
+import FileImportCard from './FileImportCard';
 import { getJobPlates, getTotalJobHours } from '../utils/plateUtils';
 
 const CalculatorTab = ({ job, setJob, library, stats, requests = [] }) => {
@@ -107,6 +108,9 @@ const CalculatorTab = ({ job, setJob, library, stats, requests = [] }) => {
         </div>
       </div>
 
+      {/* 3MF / STL / G-CODE FILE IMPORTER */}
+      <FileImportCard job={job} setJob={setJob} library={library} />
+
       {/* SECTION 1: CORE PROJECT DETAILS */}
       <div>
         {/* Project Name - full width */}
@@ -165,7 +169,7 @@ const CalculatorTab = ({ job, setJob, library, stats, requests = [] }) => {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-600">
-                      Plate {plateIndex + 1}
+                      {plate.name || `Plate ${plateIndex + 1}`}
                     </span>
                     {(plateGrams > 0 || (isMultiPlate && plateHours > 0)) && (
                       <span className="text-[10px] font-bold text-slate-400">
