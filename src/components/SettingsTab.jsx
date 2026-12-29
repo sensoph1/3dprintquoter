@@ -111,6 +111,33 @@ const MarketplaceChannelsManager = ({ library, saveToDisk }) => {
 
   return (
     <div className="space-y-5">
+      {/* Default Estimated Shipping Cost */}
+      <div className="p-4 sm:p-5 bg-amber-50/60 rounded-[1.5rem] border border-amber-200/80 flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-[10px] font-black uppercase tracking-widest text-amber-700">
+            Default Estimated Shipping Cost
+          </div>
+          <p className="text-xs text-slate-500 font-medium mt-0.5">
+            Pre-fills Shipping Label Cost on new Calculator quotes and online Sales (editable per item).
+          </p>
+        </div>
+        <div className="flex items-center bg-white border border-amber-200 rounded-xl px-3 w-36 shrink-0">
+          <span className="text-slate-400 font-bold text-sm">$</span>
+          <input
+            type="number"
+            step="0.01"
+            min="0"
+            placeholder="0.00"
+            value={library.defaultShippingCost ?? ''}
+            onChange={(e) => {
+              const val = e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0);
+              saveToDisk({ ...library, defaultShippingCost: val });
+            }}
+            className="input-nested w-full py-2.5 pl-1.5 bg-transparent outline-none font-black text-sm text-slate-800"
+          />
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-amber-700 bg-amber-50 w-fit px-3 py-1 rounded-full">
           <Store size={12} /> Sales Channels &amp; Fee Rates

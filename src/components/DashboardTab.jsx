@@ -1,37 +1,56 @@
 import React from 'react';
-import { BarChart3, TrendingUp, DollarSign, Percent, Package } from 'lucide-react';
+import { BarChart3, TrendingUp, DollarSign, Percent, Package, Store } from 'lucide-react';
 import {
   LineChart, Line, BarChart, Bar, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
 } from 'recharts';
+import {
+  getMarketplaceChannels,
+  getSaleChannelId,
+  getSaleChannelLabel,
+  computeSaleFinancials,
+} from '../utils/marketplaceFees';
 
 const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16'];
 
 const DashboardTab = ({ library, history }) => {
   const sales = library.sales || [];
+  const printedParts = library.printedParts || [];
+  const marketplaceChannels = getMarketplaceChannels(library);
   const soldHistory = history.filter(h => h.status === 'sold');
 
-  // Calculate summary metrics
+  // Calculate summary metrics (factoring in marketplace fees, shipping, and linked product COGS)
   const calculateMetrics = () => {
-    // Revenue from direct sales
-    const salesRevenue = sales.reduce((sum, s) => sum + (s.total || 0), 0);
+    let salesGrossRevenue = 0;
+    let salesFees = 0;
+    let salesShippingCost = 0;
+    let salesCOGS = 0;
 
-    // Revenue from sold history items
+    sales.forEach(s => {
+      const fin = computeSaleFinancials(s, printedParts);
+      salesGrossRevenue += fin.grossRevenue;
+      salesFees += fin.marketplaceFees;
+      salesShippingCost += fin.shippingCost;
+      salesCOGS += fin.cogs;
+    });
+
+    // Revenue & COGS from sold history items
     const historyRevenue = soldHistory.reduce((sum, h) => {
       const qty = h.details?.qty || 1;
       return sum + (h.unitPrice * qty);
     }, 0);
 
-    const totalRevenue = salesRevenue + historyRevenue;
-
-    // COGS from history items
-    const totalCOGS = soldHistory.reduce((sum, h) => {
+    const historyCOGS = soldHistory.reduce((sum, h) => {
       const qty = h.details?.qty || 1;
       return sum + ((h.costPerItem || 0) * qty);
     }, 0);
 
-    // Total profit (revenue - COGS)
-    const totalProfit = totalRevenue - totalCOGS;
+    const totalRevenue = salesGrossRevenue + historyRevenue;
+    const totalFeesAndShipping = salesFees + salesShippingCost;
+    const totalCOGS = salesCOGS + historyCOGS;
+
+    // True net profit (gross revenue - marketplace fees - shipping labels - COGS)
+    const totalProfit = totalRevenue - totalFeesAndShipping - totalCOGS;
 
     // Average margin
     const avgMargin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
@@ -41,30 +60,40 @@ const DashboardTab = ({ library, history }) => {
     const historyItems = soldHistory.reduce((sum, h) => sum + (h.details?.qty || 1), 0);
     const itemsSold = salesItems + historyItems;
 
-    return { totalRevenue, totalProfit, avgMargin, itemsSold };
+    return {
+      totalRevenue,
+      totalProfit,
+      totalFeesAndShipping,
+      avgMargin,
+      itemsSold,
+    };
   };
 
   const metrics = calculateMetrics();
 
-  // Revenue over time (by month)
+  // Revenue & true net profit over time (by month)
   const getRevenueByMonth = () => {
     const monthlyData = {};
 
     // Process sales
     sales.forEach(s => {
       const date = new Date(s.date);
+      if (Number.isNaN(date.getTime())) return;
       const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
       const monthLabel = date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
 
       if (!monthlyData[monthKey]) {
         monthlyData[monthKey] = { month: monthLabel, revenue: 0, profit: 0, sortKey: monthKey };
       }
-      monthlyData[monthKey].revenue += s.total || 0;
+      const fin = computeSaleFinancials(s, printedParts);
+      monthlyData[monthKey].revenue += fin.grossRevenue;
+      monthlyData[monthKey].profit += fin.netProfit;
     });
 
     // Process sold history
     soldHistory.forEach(h => {
       const date = new Date(h.date);
+      if (Number.isNaN(date.getTime())) return;
       const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
       const monthLabel = date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
 
@@ -113,11 +142,20 @@ const DashboardTab = ({ library, history }) => {
       .slice(0, 8);
   };
 
-  // Profit by category
+  // Profit by category (includes both sold estimates AND sales linked to inventory items)
   const getProfitByCategory = () => {
     const categoryData = {};
 
-    // Only history items have category and cost info
+    sales.forEach(s => {
+      const fin = computeSaleFinancials(s, printedParts);
+      if (!fin.category) return;
+      if (!categoryData[fin.category]) {
+        categoryData[fin.category] = { name: fin.category, revenue: 0, profit: 0 };
+      }
+      categoryData[fin.category].revenue += fin.grossRevenue;
+      categoryData[fin.category].profit += Math.max(0, fin.netProfit);
+    });
+
     soldHistory.forEach(h => {
       const category = h.category || 'Uncategorized';
       if (!categoryData[category]) {
@@ -127,17 +165,47 @@ const DashboardTab = ({ library, history }) => {
       const revenue = h.unitPrice * qty;
       const cost = (h.costPerItem || 0) * qty;
       categoryData[category].revenue += revenue;
-      categoryData[category].profit += (revenue - cost);
+      categoryData[category].profit += Math.max(0, revenue - cost);
     });
 
     return Object.values(categoryData)
-      .filter(c => c.revenue > 0)
+      .filter(c => c.profit > 0)
       .sort((a, b) => b.profit - a.profit);
+  };
+
+  // Sales breakdown by channel (shows revenue, fees, shipping, net payout per channel)
+  const getSalesByChannel = () => {
+    const channelMap = {};
+    sales.forEach(s => {
+      const chId = getSaleChannelId(s);
+      const label = getSaleChannelLabel(s, marketplaceChannels);
+      const fin = computeSaleFinancials(s, printedParts);
+      if (!channelMap[chId]) {
+        channelMap[chId] = {
+          id: chId,
+          name: label,
+          count: 0,
+          grossRevenue: 0,
+          fees: 0,
+          shippingCost: 0,
+          netPayout: 0,
+          netProfit: 0,
+        };
+      }
+      channelMap[chId].count += 1;
+      channelMap[chId].grossRevenue += fin.grossRevenue;
+      channelMap[chId].fees += fin.marketplaceFees;
+      channelMap[chId].shippingCost += fin.shippingCost;
+      channelMap[chId].netPayout += fin.netPayout;
+      channelMap[chId].netProfit += fin.netProfit;
+    });
+    return Object.values(channelMap).sort((a, b) => b.grossRevenue - a.grossRevenue);
   };
 
   const revenueByMonth = getRevenueByMonth();
   const topSellers = getTopSellers();
   const profitByCategory = getProfitByCategory();
+  const salesByChannel = getSalesByChannel();
 
   const hasData = sales.length > 0 || soldHistory.length > 0;
 
@@ -165,9 +233,14 @@ const DashboardTab = ({ library, history }) => {
         <div className="bg-green-50 p-4 rounded-2xl text-center">
           <div className="flex items-center justify-center gap-1 mb-1">
             <TrendingUp size={12} className="text-green-400" />
-            <span className="text-[10px] font-black text-green-400 uppercase tracking-widest">Total Profit</span>
+            <span className="text-[10px] font-black text-green-400 uppercase tracking-widest">Net Profit</span>
           </div>
           <span className="text-2xl font-black text-green-600">${metrics.totalProfit.toFixed(2)}</span>
+          {metrics.totalFeesAndShipping > 0 && (
+            <span className="block text-[9px] font-bold text-amber-600 mt-0.5">
+              Fees &amp; Ship: -${metrics.totalFeesAndShipping.toFixed(2)}
+            </span>
+          )}
         </div>
         <div className="bg-amber-50 p-4 rounded-2xl text-center">
           <div className="flex items-center justify-center gap-1 mb-1">
@@ -335,6 +408,47 @@ const DashboardTab = ({ library, history }) => {
               </div>
             )}
           </div>
+
+          {/* SALES BY CHANNEL */}
+          {salesByChannel.length > 0 && (salesByChannel.length > 1 || metrics.totalFeesAndShipping > 0) && (
+            <div className="bg-white rounded-[2rem] p-6 shadow-sm border border-slate-100">
+              <h3 className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 mb-4 flex items-center gap-2">
+                <Store size={13} className="text-amber-500" /> Sales &amp; Payouts by Channel
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                      <th className="py-2.5 px-3">Channel</th>
+                      <th className="py-2.5 px-3 text-right">Sales</th>
+                      <th className="py-2.5 px-3 text-right">Gross</th>
+                      <th className="py-2.5 px-3 text-right">Fees</th>
+                      <th className="py-2.5 px-3 text-right">Ship Cost</th>
+                      <th className="py-2.5 px-3 text-right">Net Payout</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {salesByChannel.map((ch) => (
+                      <tr key={ch.id} className="border-b last:border-b-0 border-slate-50">
+                        <td className="py-3 px-3 font-bold text-slate-800">{ch.name}</td>
+                        <td className="py-3 px-3 text-right text-slate-500 font-semibold">{ch.count}</td>
+                        <td className="py-3 px-3 text-right font-bold text-slate-700 tabular-nums">${ch.grossRevenue.toFixed(2)}</td>
+                        <td className="py-3 px-3 text-right text-amber-700 font-semibold tabular-nums">
+                          {ch.fees > 0 ? `-$${ch.fees.toFixed(2)}` : '$0.00'}
+                        </td>
+                        <td className="py-3 px-3 text-right text-amber-700 font-semibold tabular-nums">
+                          {ch.shippingCost > 0 ? `-$${ch.shippingCost.toFixed(2)}` : '$0.00'}
+                        </td>
+                        <td className="py-3 px-3 text-right font-black text-emerald-700 tabular-nums">
+                          ${ch.netPayout.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

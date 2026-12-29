@@ -71,19 +71,36 @@ export const formatSalesCSV = (sales, events, dateRange) => {
     return event ? event.name : '';
   };
 
-  const headers = ['Date', 'Item', 'Qty', 'Unit Price', 'Total', 'Payment', 'Event', 'Source', 'Square Order ID', 'Notes'];
-  const rows = filtered.map(s => [
-    s.date || '',
-    s.itemName || '',
-    s.quantity || 1,
-    (s.unitPrice || 0).toFixed(2),
-    (s.total || 0).toFixed(2),
-    s.paymentMethod || '',
-    s.eventId ? getEventName(s.eventId) : '',
-    s.squareSource ? 'Square' : 'Manual',
-    s.squareOrderId || '',
-    s.notes || '',
-  ]);
+  const headers = [
+    'Date', 'Item', 'Qty', 'Unit Price', 'Item Total', 'Channel',
+    'Shipping Charged', 'Shipping Cost', 'Marketplace Fees', 'Net Payout',
+    'Payment', 'Event', 'Source', 'Square Order ID', 'Notes'
+  ];
+  const rows = filtered.map(s => {
+    const itemTotal = Number(s.total) || 0;
+    const shipCharged = Number(s.shippingCharged) || 0;
+    const shipCost = Number(s.shippingCost) || 0;
+    const fees = Number(s.marketplaceFees) || 0;
+    const netPayout = itemTotal + shipCharged - fees - shipCost;
+    const channel = s.channel || (s.squareSource || s.paymentMethod === 'square' ? 'square' : 'direct');
+    return [
+      s.date || '',
+      s.itemName || '',
+      s.quantity || 1,
+      (s.unitPrice || 0).toFixed(2),
+      itemTotal.toFixed(2),
+      channel,
+      shipCharged.toFixed(2),
+      shipCost.toFixed(2),
+      fees.toFixed(2),
+      netPayout.toFixed(2),
+      s.paymentMethod || '',
+      s.eventId ? getEventName(s.eventId) : '',
+      s.squareSource ? 'Square' : 'Manual',
+      s.squareOrderId || '',
+      s.notes || '',
+    ];
+  });
 
   return arrayToCSV(headers, rows);
 };

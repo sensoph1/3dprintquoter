@@ -312,7 +312,7 @@ const App = () => {
       landedPrice: null,
       marketplaceChannelId: 'etsy',
       offsiteAdsRate: 0,
-      shippingCost: 0,
+      shippingCost: ensureNumber(library.defaultShippingCost, 0),
       freeShipping: true,
       buyerShipping: 0,
       marketplacePrice: null

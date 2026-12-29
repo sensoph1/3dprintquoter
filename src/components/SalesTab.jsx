@@ -1,10 +1,17 @@
 import React, { useState } from 'react';
 import {
   ShoppingCart, Search, Trash2, ChevronDown, ChevronRight,
-  Edit2, Check, X
+  Edit2, Check, X, Store
 } from 'lucide-react';
 import Accordion from './Accordion';
 import generateUniqueId from '../utils/idGenerator';
+import {
+  getMarketplaceChannels,
+  estimateSaleFees,
+  getSaleChannelId,
+  getSaleChannelLabel,
+  computeSaleFinancials,
+} from '../utils/marketplaceFees';
 
 const GENERIC_SALE_NAMES = new Set([
   '',
@@ -25,12 +32,21 @@ const PAYMENT_METHODS = [
   { value: 'other', label: 'Other' },
 ];
 
+const CHANNEL_BADGE_STYLES = {
+  etsy: 'bg-amber-50 text-amber-700 border border-amber-200/70',
+  shopify: 'bg-emerald-50 text-emerald-700 border border-emerald-200/70',
+  ebay: 'bg-purple-50 text-purple-700 border border-purple-200/70',
+  square: 'bg-blue-50 text-blue-600 border border-blue-200/70',
+};
+
 const SalesTab = ({ library, saveToDisk }) => {
   const sales = library.sales || [];
   const events = library.events || [];
   const printedParts = library.printedParts || [];
+  const marketplaceChannels = getMarketplaceChannels(library);
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [channelFilter, setChannelFilter] = useState('all');
   const [onlyUnlinked, setOnlyUnlinked] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
   const [adjustStockOnLink, setAdjustStockOnLink] = useState(true);
@@ -44,14 +60,44 @@ const SalesTab = ({ library, saveToDisk }) => {
     quantity: 1,
     unitPrice: '',
     paymentMethod: 'cash',
+    channel: 'direct',
+    offsiteAdsRate: 0,
+    shippingCharged: '',
+    shippingCost: '',
+    marketplaceFees: '',
+    feesAuto: true,
     eventId: '',
     notes: '',
   });
   const [inventorySearch, setInventorySearch] = useState('');
   const [showInventoryDropdown, setShowInventoryDropdown] = useState(false);
 
+  const findChannel = (id) =>
+    id && id !== 'direct' ? marketplaceChannels.find(c => c.id === id) || null : null;
+
+  // Live auto-calculated fees for Log Sale form
+  const newSaleQty = Math.max(1, parseInt(newSale.quantity, 10) || 1);
+  const newSaleUnit = Math.max(0, parseFloat(newSale.unitPrice) || 0);
+  const newSaleItemTotal = Math.round(newSaleQty * newSaleUnit * 100) / 100;
+  const newSaleShipCharged = Math.max(0, parseFloat(newSale.shippingCharged) || 0);
+  const newSaleShipCost = Math.max(0, parseFloat(newSale.shippingCost) || 0);
+  const newSaleChannelObj = findChannel(newSale.channel);
+  const newSaleAutoFees = estimateSaleFees({
+    itemTotal: newSaleItemTotal,
+    shippingCharged: newSaleShipCharged,
+    channel: newSaleChannelObj,
+    offsiteAdsRate: parseFloat(newSale.offsiteAdsRate) || 0,
+  });
+  const newSaleEffectiveFees = newSale.feesAuto
+    ? newSaleAutoFees
+    : Math.max(0, parseFloat(newSale.marketplaceFees) || 0);
+  const newSaleNetPayout = newSaleItemTotal + newSaleShipCharged - newSaleEffectiveFees - newSaleShipCost;
+
   // Summary stats
-  const totalRevenue = sales.reduce((sum, s) => sum + (s.total || 0), 0);
+  const salesFinancials = sales.map(s => computeSaleFinancials(s, printedParts));
+  const totalRevenue = salesFinancials.reduce((sum, f) => sum + f.grossRevenue, 0);
+  const totalNetPayout = salesFinancials.reduce((sum, f) => sum + f.netPayout, 0);
+  const totalFeesAndShip = salesFinancials.reduce((sum, f) => sum + f.marketplaceFees + f.shippingCost, 0);
   const totalSalesCount = sales.length;
   const todayStr = new Date().toLocaleDateString();
   const itemsSoldToday = sales
@@ -63,7 +109,8 @@ const SalesTab = ({ library, saveToDisk }) => {
   const filteredSales = sales.filter(s => {
     const matchesSearch = s.itemName.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesLinkFilter = !onlyUnlinked || !s.inventoryId;
-    return matchesSearch && matchesLinkFilter;
+    const matchesChannel = channelFilter === 'all' || getSaleChannelId(s) === channelFilter;
+    return matchesSearch && matchesLinkFilter && matchesChannel;
   });
 
   // Inventory item selection
@@ -87,6 +134,11 @@ const SalesTab = ({ library, saveToDisk }) => {
 
     const qty = Math.max(1, parseInt(newSale.quantity) || 1);
     const price = parseFloat(newSale.unitPrice) || 0;
+    const itemTotal = Math.round(qty * price * 100) / 100;
+    const channelId = newSale.channel || 'direct';
+    const shippingCharged = Math.max(0, parseFloat(newSale.shippingCharged) || 0);
+    const shippingCost = Math.max(0, parseFloat(newSale.shippingCost) || 0);
+    const marketplaceFees = Math.max(0, newSaleEffectiveFees || 0);
 
     const sale = {
       id: `sale-${generateUniqueId()}-${Math.random().toString(36).substr(2, 6)}`,
@@ -94,8 +146,12 @@ const SalesTab = ({ library, saveToDisk }) => {
       itemName: newSale.itemName,
       quantity: qty,
       unitPrice: price,
-      total: qty * price,
+      total: itemTotal,
       paymentMethod: newSale.paymentMethod,
+      channel: channelId,
+      marketplaceFees,
+      shippingCharged,
+      shippingCost,
       eventId: newSale.eventId ? parseInt(newSale.eventId) : null,
       inventoryId: newSale.inventoryId,
       squareOrderId: null,
@@ -127,6 +183,12 @@ const SalesTab = ({ library, saveToDisk }) => {
       quantity: 1,
       unitPrice: '',
       paymentMethod: 'cash',
+      channel: 'direct',
+      offsiteAdsRate: 0,
+      shippingCharged: '',
+      shippingCost: '',
+      marketplaceFees: '',
+      feesAuto: true,
       eventId: '',
       notes: '',
     });
@@ -152,6 +214,10 @@ const SalesTab = ({ library, saveToDisk }) => {
       quantity: sale.quantity ?? 1,
       unitPrice: sale.unitPrice ?? 0,
       paymentMethod: sale.paymentMethod || 'cash',
+      channel: getSaleChannelId(sale),
+      marketplaceFees: sale.marketplaceFees ?? 0,
+      shippingCharged: sale.shippingCharged ?? 0,
+      shippingCost: sale.shippingCost ?? 0,
       eventId: sale.eventId ? String(sale.eventId) : '',
       notes: sale.notes || '',
     });
@@ -184,6 +250,10 @@ const SalesTab = ({ library, saveToDisk }) => {
             unitPrice: nextUnitPrice,
             total: nextTotal,
             paymentMethod: editSaleForm.paymentMethod || s.paymentMethod,
+            channel: editSaleForm.channel || 'direct',
+            marketplaceFees: Math.max(0, parseFloat(editSaleForm.marketplaceFees) || 0),
+            shippingCharged: Math.max(0, parseFloat(editSaleForm.shippingCharged) || 0),
+            shippingCost: Math.max(0, parseFloat(editSaleForm.shippingCost) || 0),
             eventId: editSaleForm.eventId ? parseInt(editSaleForm.eventId, 10) : null,
             notes: String(editSaleForm.notes || '').trim(),
           }
@@ -348,11 +418,22 @@ const SalesTab = ({ library, saveToDisk }) => {
       </div>
 
       {/* SUMMARY STATS */}
-      <div className="grid grid-cols-3 gap-4">
+      <div className={`grid gap-4 ${totalFeesAndShip > 0 ? 'grid-cols-2 md:grid-cols-4' : 'grid-cols-3'}`}>
         <div className="bg-blue-50 p-4 rounded-2xl text-center">
-          <span className="text-[10px] font-black text-blue-400 uppercase tracking-widest block mb-1">Total Revenue</span>
+          <span className="text-[10px] font-black text-blue-400 uppercase tracking-widest block mb-1">
+            {totalFeesAndShip > 0 ? 'Gross Revenue' : 'Total Revenue'}
+          </span>
           <span className="text-2xl font-black text-blue-600">${totalRevenue.toFixed(2)}</span>
         </div>
+        {totalFeesAndShip > 0 && (
+          <div className="bg-emerald-50 p-4 rounded-2xl text-center">
+            <span className="text-[10px] font-black text-emerald-500 uppercase tracking-widest block mb-1">Net Payout</span>
+            <span className="text-2xl font-black text-emerald-700">${totalNetPayout.toFixed(2)}</span>
+            <span className="block text-[9px] font-bold text-amber-700 mt-0.5">
+              Fees &amp; Ship: -${totalFeesAndShip.toFixed(2)}
+            </span>
+          </div>
+        )}
         <div className="bg-slate-50 p-4 rounded-2xl text-center">
           <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1">Total Sales</span>
           <span className="text-2xl font-black text-slate-800">{totalSalesCount}</span>
@@ -406,7 +487,7 @@ const SalesTab = ({ library, saveToDisk }) => {
               )}
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div>
                 <label className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1 block mb-2">Quantity</label>
                 <input
@@ -432,6 +513,33 @@ const SalesTab = ({ library, saveToDisk }) => {
                 </div>
               </div>
               <div>
+                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1 block mb-2">Channel</label>
+                <select
+                  value={newSale.channel}
+                  onChange={(e) => {
+                    const ch = e.target.value;
+                    const defaultShip = parseFloat(library.defaultShippingCost) || 0;
+                    const isShippedChannel = ch !== 'direct' && ch !== 'square';
+                    setNewSale({
+                      ...newSale,
+                      channel: ch,
+                      feesAuto: true,
+                      offsiteAdsRate: 0,
+                      shippingCost: isShippedChannel && !newSale.shippingCost && defaultShip > 0
+                        ? String(defaultShip)
+                        : (!isShippedChannel ? '' : newSale.shippingCost),
+                      paymentMethod: ch === 'square' ? 'square' : ch !== 'direct' ? 'card' : newSale.paymentMethod,
+                    });
+                  }}
+                  className="w-full px-4 py-4 bg-slate-50 border border-slate-100 rounded-2xl outline-none font-bold text-sm"
+                >
+                  <option value="direct">Direct / In-Person</option>
+                  {marketplaceChannels.map((ch) => (
+                    <option key={ch.id} value={ch.id}>{ch.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1 block mb-2">Payment</label>
                 <select
                   value={newSale.paymentMethod}
@@ -444,6 +552,85 @@ const SalesTab = ({ library, saveToDisk }) => {
                 </select>
               </div>
             </div>
+
+            {/* Marketplace Fees & Shipping (shown when online channel selected or values entered) */}
+            {newSale.channel !== 'direct' && (
+              <div className="p-4 bg-amber-50/70 border border-amber-200/80 rounded-2xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-[0.15em] text-amber-700 flex items-center gap-1.5">
+                    <Store size={12} /> {newSaleChannelObj?.name || 'Marketplace'} Fees &amp; Shipping
+                  </span>
+                  {!newSale.feesAuto && (
+                    <button
+                      type="button"
+                      onClick={() => setNewSale({ ...newSale, feesAuto: true, marketplaceFees: '' })}
+                      className="text-[10px] font-black uppercase text-amber-700 bg-amber-200/70 hover:bg-amber-200 px-2 py-0.5 rounded-full"
+                    >
+                      Auto-calc Fees (${newSaleAutoFees.toFixed(2)})
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="text-[9px] font-black uppercase tracking-widest text-amber-700/80 block mb-1">
+                      Platform Fees ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={newSale.feesAuto ? newSaleAutoFees.toFixed(2) : newSale.marketplaceFees}
+                      onChange={(e) => setNewSale({ ...newSale, feesAuto: false, marketplaceFees: e.target.value })}
+                      className="w-full px-3 py-2.5 bg-white border border-amber-200 rounded-xl text-sm font-bold text-slate-800 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[9px] font-black uppercase tracking-widest text-amber-700/80 block mb-1">
+                      Ship Charged ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00"
+                      value={newSale.shippingCharged}
+                      onChange={(e) => setNewSale({ ...newSale, shippingCharged: e.target.value })}
+                      className="w-full px-3 py-2.5 bg-white border border-amber-200 rounded-xl text-sm font-bold text-slate-800 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[9px] font-black uppercase tracking-widest text-amber-700/80 block mb-1">
+                      Actual Ship Cost ($)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00"
+                      value={newSale.shippingCost}
+                      onChange={(e) => setNewSale({ ...newSale, shippingCost: e.target.value })}
+                      className="w-full px-3 py-2.5 bg-white border border-amber-200 rounded-xl text-sm font-bold text-slate-800 outline-none"
+                    />
+                  </div>
+                  {newSaleChannelObj?.supportsOffsiteAds && (
+                    <div>
+                      <label className="text-[9px] font-black uppercase tracking-widest text-amber-700/80 block mb-1">
+                        Offsite Ads
+                      </label>
+                      <select
+                        value={newSale.offsiteAdsRate}
+                        onChange={(e) => setNewSale({ ...newSale, offsiteAdsRate: parseFloat(e.target.value) || 0, feesAuto: true })}
+                        className="w-full px-3 py-2.5 bg-white border border-amber-200 rounded-xl text-sm font-bold text-slate-700 outline-none"
+                      >
+                        <option value={0}>Off (0%)</option>
+                        <option value={12}>12%</option>
+                        <option value={15}>15%</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Event link */}
             {events.length > 0 && (
@@ -475,11 +662,21 @@ const SalesTab = ({ library, saveToDisk }) => {
             </div>
 
             {/* Total preview + submit */}
-            <div className="flex items-center justify-between">
-              <div className="text-sm text-slate-500">
-                Total: <span className="font-black text-blue-600 text-lg">
-                  ${((parseFloat(newSale.unitPrice) || 0) * (parseInt(newSale.quantity) || 1)).toFixed(2)}
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="text-sm text-slate-500 space-y-0.5">
+                <div>
+                  Total: <span className="font-black text-blue-600 text-lg">
+                    ${(newSaleItemTotal + newSaleShipCharged).toFixed(2)}
+                  </span>
+                </div>
+                {(newSaleEffectiveFees > 0 || newSaleShipCost > 0) && (
+                  <div className="text-xs font-bold text-slate-400">
+                    Fees -${newSaleEffectiveFees.toFixed(2)}
+                    {newSaleShipCost > 0 ? ` • Ship -$${newSaleShipCost.toFixed(2)}` : ''}
+                    {' • '}
+                    <span className="text-emerald-600 font-black">Net Payout: ${newSaleNetPayout.toFixed(2)}</span>
+                  </div>
+                )}
               </div>
               <button
                 onClick={handleLogSale}
@@ -506,6 +703,17 @@ const SalesTab = ({ library, saveToDisk }) => {
               />
             </div>
           </div>
+          <select
+            value={channelFilter}
+            onChange={(e) => setChannelFilter(e.target.value)}
+            className="px-4 py-3.5 bg-white border border-slate-200 rounded-2xl font-black text-[10px] uppercase tracking-widest text-slate-600 outline-none"
+          >
+            <option value="all">All Channels</option>
+            <option value="direct">Direct / In-Person</option>
+            {marketplaceChannels.map((ch) => (
+              <option key={ch.id} value={ch.id}>{ch.name}</option>
+            ))}
+          </select>
           {printedParts.length > 0 && (
             <button
               type="button"
@@ -522,18 +730,18 @@ const SalesTab = ({ library, saveToDisk }) => {
         </div>
 
         {/* SALES TABLE */}
-        <div className="bg-white rounded-[2.5rem] border border-slate-100 shadow-sm overflow-hidden">
+        <div className="bg-white rounded-[2rem] border border-slate-100 shadow-sm overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50/50 border-b border-slate-100">
-                <th className="p-6 text-[10px] font-black uppercase tracking-widest text-slate-400">Date</th>
-                <th className="p-6 text-[10px] font-black uppercase tracking-widest text-slate-400">Item</th>
-                <th className="p-6 text-[10px] font-black uppercase tracking-widest text-slate-400 text-right">Qty</th>
-                <th className="p-6 text-[10px] font-black uppercase tracking-widest text-slate-400 text-right">Unit Price</th>
-                <th className="p-6 text-[10px] font-black uppercase tracking-widest text-slate-400 text-right">Total</th>
-                <th className="p-6 text-[10px] font-black uppercase tracking-widest text-slate-400">Payment</th>
-                <th className="p-6 text-[10px] font-black uppercase tracking-widest text-slate-400">Event</th>
-                <th className="p-6 text-right"></th>
+                <th className="py-4 px-3 sm:px-4 text-[10px] font-black uppercase tracking-widest text-slate-400 whitespace-nowrap">Date</th>
+                <th className="py-4 px-3 sm:px-4 text-[10px] font-black uppercase tracking-widest text-slate-400">Item</th>
+                <th className="py-4 px-3 sm:px-4 text-[10px] font-black uppercase tracking-widest text-slate-400 text-right whitespace-nowrap">Qty</th>
+                <th className="py-4 px-3 sm:px-4 text-[10px] font-black uppercase tracking-widest text-slate-400 text-right whitespace-nowrap">Unit</th>
+                <th className="py-4 px-3 sm:px-4 text-[10px] font-black uppercase tracking-widest text-slate-400 text-right whitespace-nowrap">Total</th>
+                <th className="py-4 px-3 sm:px-4 text-[10px] font-black uppercase tracking-widest text-slate-400 whitespace-nowrap">Payment</th>
+                <th className="py-4 px-3 sm:px-4 text-[10px] font-black uppercase tracking-widest text-slate-400">Event</th>
+                <th className="py-4 px-3 sm:px-4 text-right whitespace-nowrap"></th>
               </tr>
             </thead>
             <tbody>
@@ -548,6 +756,9 @@ const SalesTab = ({ library, saveToDisk }) => {
               ) : (
                 filteredSales.map((sale) => {
                   const linkedPart = getLinkedPart(sale.inventoryId);
+                  const saleFin = computeSaleFinancials(sale, printedParts);
+                  const saleChannelId = getSaleChannelId(sale);
+                  const saleChannelLabel = getSaleChannelLabel(sale, marketplaceChannels);
                   const { suggested, others } = expandedId === sale.id
                     ? getSuggestedParts(sale)
                     : { suggested: [], others: sortedParts };
@@ -557,15 +768,17 @@ const SalesTab = ({ library, saveToDisk }) => {
                       onClick={() => setExpandedId(expandedId === sale.id ? null : sale.id)}
                       className={`group cursor-pointer transition-colors hover:bg-slate-50 ${expandedId === sale.id ? 'bg-blue-50/30' : ''}`}
                     >
-                      <td className="p-6">
-                        <div className="font-black text-slate-900 text-sm">{sale.date}</div>
+                      <td className="py-4 px-3 sm:px-4 whitespace-nowrap">
+                        <div className="font-black text-slate-900 text-xs sm:text-sm">{sale.date}</div>
                       </td>
-                      <td className="p-6">
-                        <div className="font-bold text-slate-700 flex items-center gap-2 flex-wrap">
+                      <td className="py-4 px-3 sm:px-4">
+                        <div className="font-bold text-slate-700 text-sm flex items-center gap-1.5 flex-wrap">
                           {sale.itemName}
-                          {sale.squareSource && (
-                            <span className="inline-flex items-center px-2 py-0.5 bg-blue-50 text-blue-600 rounded-full text-[9px] font-black uppercase">
-                              Square
+                          {saleChannelId !== 'direct' && (
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                              CHANNEL_BADGE_STYLES[saleChannelId] || 'bg-slate-100 text-slate-600'
+                            }`}>
+                              {saleChannelLabel}
                             </span>
                           )}
                           {linkedPart ? (
@@ -582,36 +795,41 @@ const SalesTab = ({ library, saveToDisk }) => {
                           )}
                         </div>
                       </td>
-                      <td className="p-6 text-right">
-                        <div className="font-bold text-slate-700">{sale.quantity}</div>
+                      <td className="py-4 px-3 sm:px-4 text-right whitespace-nowrap">
+                        <div className="font-bold text-slate-700 text-sm">{sale.quantity}</div>
                       </td>
-                      <td className="p-6 text-right">
-                        <div className="font-black text-slate-700">${(sale.unitPrice || 0).toFixed(2)}</div>
+                      <td className="py-4 px-3 sm:px-4 text-right whitespace-nowrap">
+                        <div className="font-black text-slate-700 text-sm">${(sale.unitPrice || 0).toFixed(2)}</div>
                       </td>
-                      <td className="p-6 text-right">
-                        <div className="text-lg font-black text-blue-600">${(sale.total || 0).toFixed(2)}</div>
+                      <td className="py-4 px-3 sm:px-4 text-right whitespace-nowrap">
+                        <div className="text-base font-black text-blue-600">${saleFin.grossRevenue.toFixed(2)}</div>
+                        {saleFin.hasFeesOrShipping && (
+                          <div className="text-[10px] font-bold text-emerald-600">
+                            Net ${saleFin.netPayout.toFixed(2)}
+                          </div>
+                        )}
                       </td>
-                      <td className="p-6">
+                      <td className="py-4 px-3 sm:px-4 whitespace-nowrap">
                         <span className="px-2 py-1 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-600">
                           {getPaymentLabel(sale.paymentMethod)}
                         </span>
                       </td>
-                      <td className="p-6">
-                        <div className="text-sm text-slate-500">
+                      <td className="py-4 px-3 sm:px-4">
+                        <div className="text-xs sm:text-sm text-slate-500 max-w-[140px] truncate" title={sale.eventId ? getEventName(sale.eventId) || '' : ''}>
                           {sale.eventId ? getEventName(sale.eventId) || '—' : '—'}
                         </div>
                       </td>
-                      <td className="p-6 text-right">
-                        <div className="inline-flex items-center gap-2">
+                      <td className="py-4 px-3 sm:px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
                             onClick={(e) => { e.stopPropagation(); startEditingSale(sale); }}
                             title="Edit sale"
-                            className="p-1.5 rounded-lg text-slate-300 opacity-0 group-hover:opacity-100 hover:text-blue-600 hover:bg-blue-50 transition-all"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-all"
                           >
                             <Edit2 size={15} />
                           </button>
-                          {expandedId === sale.id ? <ChevronDown size={20} className="text-blue-600" /> : <ChevronRight size={20} className="text-slate-300" />}
+                          {expandedId === sale.id ? <ChevronDown size={18} className="text-blue-600" /> : <ChevronRight size={18} className="text-slate-300" />}
                         </div>
                       </td>
                     </tr>
@@ -696,6 +914,88 @@ const SalesTab = ({ library, saveToDisk }) => {
                                 </div>
                               </div>
 
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-amber-50/60 border border-amber-200/70 rounded-xl">
+                                <div>
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-amber-700/80 block mb-1">Channel</label>
+                                  <select
+                                    value={editSaleForm.channel || 'direct'}
+                                    onChange={(e) => {
+                                      const nextChId = e.target.value;
+                                      const nextChObj = findChannel(nextChId);
+                                      const itemTot = (Math.max(1, parseInt(editSaleForm.quantity, 10) || 1)) * (Math.max(0, parseFloat(editSaleForm.unitPrice) || 0));
+                                      const autoFee = estimateSaleFees({
+                                        itemTotal: itemTot,
+                                        shippingCharged: parseFloat(editSaleForm.shippingCharged) || 0,
+                                        channel: nextChObj,
+                                      });
+                                      setEditSaleForm({
+                                        ...editSaleForm,
+                                        channel: nextChId,
+                                        marketplaceFees: nextChId === 'direct' ? 0 : autoFee,
+                                      });
+                                    }}
+                                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs font-bold text-slate-700 outline-none"
+                                  >
+                                    <option value="direct">Direct / In-Person</option>
+                                    {marketplaceChannels.map((ch) => (
+                                      <option key={ch.id} value={ch.id}>{ch.name}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <div className="flex items-center justify-between mb-1">
+                                    <label className="text-[9px] font-black uppercase tracking-widest text-amber-700/80">Fees ($)</label>
+                                    {editSaleForm.channel && editSaleForm.channel !== 'direct' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const itemTot = (Math.max(1, parseInt(editSaleForm.quantity, 10) || 1)) * (Math.max(0, parseFloat(editSaleForm.unitPrice) || 0));
+                                          const autoFee = estimateSaleFees({
+                                            itemTotal: itemTot,
+                                            shippingCharged: parseFloat(editSaleForm.shippingCharged) || 0,
+                                            channel: findChannel(editSaleForm.channel),
+                                          });
+                                          setEditSaleForm({ ...editSaleForm, marketplaceFees: autoFee });
+                                        }}
+                                        className="text-[9px] font-black text-amber-700 hover:underline uppercase"
+                                      >
+                                        Auto
+                                      </button>
+                                    )}
+                                  </div>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={editSaleForm.marketplaceFees}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, marketplaceFees: e.target.value })}
+                                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-amber-700/80 block mb-1">Ship Charged ($)</label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={editSaleForm.shippingCharged}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, shippingCharged: e.target.value })}
+                                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[9px] font-black uppercase tracking-widest text-amber-700/80 block mb-1">Actual Ship Cost ($)</label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={editSaleForm.shippingCost}
+                                    onChange={(e) => setEditSaleForm({ ...editSaleForm, shippingCost: e.target.value })}
+                                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                                  />
+                                </div>
+                              </div>
+
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 {events.length > 0 && (
                                   <div>
@@ -751,8 +1051,8 @@ const SalesTab = ({ library, saveToDisk }) => {
                               </div>
                             </div>
                           ) : (
-                          <div className="flex justify-between items-start gap-4">
-                            <div className="space-y-4 flex-1">
+                          <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
+                            <div className="space-y-4 flex-1 min-w-0">
                               <div className="flex flex-wrap gap-6 items-start">
                                 {/* Event Link */}
                                 <div>
@@ -867,6 +1167,15 @@ const SalesTab = ({ library, saveToDisk }) => {
                                   </label>
                                 </div>
                               </div>
+                              {saleFin.hasFeesOrShipping && (
+                                <div className="flex flex-wrap gap-3 text-xs font-bold bg-amber-50/70 border border-amber-200/70 rounded-xl px-4 py-2.5 text-amber-900">
+                                  <span>Channel: {saleChannelLabel}</span>
+                                  {saleFin.shippingCharged > 0 && <span>• Ship Charged: +${saleFin.shippingCharged.toFixed(2)}</span>}
+                                  {saleFin.marketplaceFees > 0 && <span>• Fees: -${saleFin.marketplaceFees.toFixed(2)}</span>}
+                                  {saleFin.shippingCost > 0 && <span>• Label Cost: -${saleFin.shippingCost.toFixed(2)}</span>}
+                                  <span className="text-emerald-700 font-black">• Net Payout: ${saleFin.netPayout.toFixed(2)}</span>
+                                </div>
+                              )}
                               {sale.notes && (
                                 <div>
                                   <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Notes</span>

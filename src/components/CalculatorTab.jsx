@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { Calculator, FileText, Store } from 'lucide-react';
+import { Calculator, FileText, Store, ChevronDown, ChevronRight } from 'lucide-react';
 import ComboBox from './ComboBox';
 import Tooltip from './Tooltip';
 import FileImportCard from './FileImportCard';
 import { getJobPlates, getTotalJobHours } from '../utils/plateUtils';
+import { calculateMarketplacePricing } from '../utils/marketplaceFees';
 
 const CalculatorTab = ({ job, setJob, library, saveToDisk, stats, marketplaceChannels = [], marketplaceStats = null, requests = [] }) => {
   const [costView, setCostView] = useState('total');
+  const [showChannelCompare, setShowChannelCompare] = useState(false);
   const update = (field, val) => setJob({ ...job, [field]: val });
   
   const updateExtra = (index, field, val) => {
@@ -580,9 +582,21 @@ const CalculatorTab = ({ job, setJob, library, saveToDisk, stats, marketplaceCha
               </div>
 
               <div>
-                <Tooltip text="What the shipping label/postage actually costs you per item/order.">
-                  <label>Shipping Label Cost ($)</label>
-                </Tooltip>
+                <div className="flex items-center justify-between gap-1">
+                  <Tooltip text="What the shipping label/postage actually costs you per item/order. Configure your studio default in Settings → Marketplace Fee Presets.">
+                    <label>Shipping Label Cost ($)</label>
+                  </Tooltip>
+                  {(parseFloat(library.defaultShippingCost) || 0) > 0 &&
+                    Math.abs((parseFloat(job.shippingCost) || 0) - (parseFloat(library.defaultShippingCost) || 0)) > 0.001 && (
+                    <button
+                      type="button"
+                      onClick={() => update('shippingCost', parseFloat(library.defaultShippingCost) || 0)}
+                      className="text-[9px] font-black uppercase tracking-wider text-amber-700 hover:underline mb-2 shrink-0"
+                    >
+                      Default (${(parseFloat(library.defaultShippingCost) || 0).toFixed(2)})
+                    </button>
+                  )}
+                </div>
                 <input
                   type="number"
                   step="0.01"
@@ -723,6 +737,108 @@ const CalculatorTab = ({ job, setJob, library, saveToDisk, stats, marketplaceCha
                   </span>
                 </div>
               </Tooltip>
+            </div>
+
+            {/* Collapsible Side-by-Side Channel Comparison */}
+            <div className="pt-2 border-t border-amber-200/70">
+              <button
+                type="button"
+                onClick={() => setShowChannelCompare(prev => !prev)}
+                className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.15em] text-amber-700 hover:text-amber-900 transition-colors"
+              >
+                {showChannelCompare ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                Compare All Channels ({marketplaceChannels.length + 1})
+              </button>
+
+              {showChannelCompare && (() => {
+                const directPrice = job.landedPrice ?? stats.priceByProfitMargin;
+                const directProfit = directPrice - stats.costPerItem;
+                const directMargin = directPrice > 0 ? (directProfit / directPrice) * 100 : 0;
+                const rounding = Math.max(0.01, parseFloat(job.rounding) || 1);
+                const rows = [
+                  {
+                    id: 'direct',
+                    name: 'Direct / Cash',
+                    rateText: '0%',
+                    price: directPrice,
+                    fees: 0,
+                    netProfit: directProfit,
+                    margin: directMargin,
+                    isSelected: false,
+                  },
+                  ...marketplaceChannels.map((ch) => {
+                    const res = calculateMarketplacePricing({
+                      directPrice,
+                      costPerItem: stats.costPerItem,
+                      channel: ch,
+                      offsiteAdsRate: ch.supportsOffsiteAds ? (parseFloat(job.offsiteAdsRate) || 0) : 0,
+                      shippingCost: ch.id === 'square' ? 0 : (parseFloat(job.shippingCost) || 0),
+                      freeShipping: ch.id === 'square' ? true : isFreeShipping,
+                      buyerShipping: ch.id === 'square' ? 0 : (parseFloat(job.buyerShipping) || 0),
+                      rounding,
+                    });
+                    return {
+                      id: ch.id,
+                      name: ch.name,
+                      rateText: `${res.totalPercent.toFixed(2).replace(/\.00$/, '')}% + $${(ch.flatFee || 0).toFixed(2)}`,
+                      price: res.recommendedListingPrice,
+                      fees: res.totalFees,
+                      netProfit: res.netProfit,
+                      margin: res.netMarginPercent,
+                      isSelected: ch.id === channel.id,
+                    };
+                  }),
+                ];
+
+                return (
+                  <div className="mt-3 bg-white rounded-xl border border-amber-200/70 overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-100 text-[9px] font-black uppercase tracking-wider text-slate-400">
+                          <th className="py-2.5 px-3">Channel</th>
+                          <th className="py-2.5 px-3 text-right">Suggested Price</th>
+                          <th className="py-2.5 px-3 text-right">Fees</th>
+                          <th className="py-2.5 px-3 text-right">Net Profit</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((r) => (
+                          <tr
+                            key={r.id}
+                            onClick={() => {
+                              if (r.id !== 'direct') {
+                                setJob({ ...job, marketplaceChannelId: r.id, marketplacePrice: null });
+                              }
+                            }}
+                            className={`border-b last:border-b-0 border-slate-50 transition-colors ${
+                              r.isSelected
+                                ? 'bg-amber-50/80 font-bold'
+                                : r.id !== 'direct'
+                                  ? 'hover:bg-slate-50 cursor-pointer'
+                                  : ''
+                            }`}
+                          >
+                            <td className="py-2.5 px-3">
+                              <span className="font-bold text-slate-800">{r.name}</span>
+                              <span className="block text-[9px] text-slate-400 font-semibold">{r.rateText}</span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-black text-slate-800 tabular-nums">
+                              ${r.price.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-amber-700 font-semibold tabular-nums">
+                              {r.fees > 0 ? `-$${r.fees.toFixed(2)}` : '$0.00'}
+                            </td>
+                            <td className={`py-2.5 px-3 text-right font-black tabular-nums ${r.netProfit < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                              ${r.netProfit.toFixed(2)}
+                              <span className="text-[9px] text-slate-400 font-bold ml-1">({r.margin.toFixed(0)}%)</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         );

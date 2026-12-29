@@ -130,3 +130,78 @@ export const calculateMarketplacePricing = ({
     directProfit,
   };
 };
+
+/**
+ * Estimate marketplace fees for an actual sale given item total, shipping charged, and channel preset.
+ */
+export const estimateSaleFees = ({
+  itemTotal = 0,
+  shippingCharged = 0,
+  channel = null,
+  offsiteAdsRate = 0,
+} = {}) => {
+  if (!channel) return 0;
+  const safeTotal = Math.max(0, Number(itemTotal) || 0);
+  const safeShip = Math.max(0, Number(shippingCharged) || 0);
+  if (safeTotal <= 0 && safeShip <= 0) return 0;
+
+  const basePercent = Math.max(0, Number(channel.percentFee) || 0);
+  const adsPercent = channel.supportsOffsiteAds ? Math.max(0, Number(offsiteAdsRate) || 0) : 0;
+  const r = Math.min(95, basePercent + adsPercent) / 100;
+  const flatFee = Math.max(0, Number(channel.flatFee) || 0);
+  const feeable = safeTotal + (channel.feeOnShipping !== false ? safeShip : 0);
+  return Math.round((feeable * r + flatFee) * 100) / 100;
+};
+
+/**
+ * Resolve the normalized channel ID for a sale record (handles legacy Square & manual sales).
+ */
+export const getSaleChannelId = (sale) => {
+  if (sale?.channel) return sale.channel;
+  if (sale?.squareSource || sale?.paymentMethod === 'square') return 'square';
+  return 'direct';
+};
+
+/**
+ * Resolve human-readable channel label for a sale record.
+ */
+export const getSaleChannelLabel = (sale, channels = DEFAULT_MARKETPLACE_CHANNELS) => {
+  const id = getSaleChannelId(sale);
+  if (id === 'direct') return 'Direct / In-Person';
+  const match = (channels || DEFAULT_MARKETPLACE_CHANNELS).find(c => c.id === id);
+  return match ? match.name : id;
+};
+
+/**
+ * Compute consistent financial metrics for a sale record (used by SalesTab, DashboardTab, and CSV export).
+ */
+export const computeSaleFinancials = (sale, printedParts = []) => {
+  const itemRevenue = Math.max(0, Number(sale?.total) || 0);
+  const shippingCharged = Math.max(0, Number(sale?.shippingCharged) || 0);
+  const shippingCost = Math.max(0, Number(sale?.shippingCost) || 0);
+  const marketplaceFees = Math.max(0, Number(sale?.marketplaceFees) || 0);
+  const grossRevenue = itemRevenue + shippingCharged;
+  const netPayout = grossRevenue - marketplaceFees - shippingCost;
+
+  const linkedPart = sale?.inventoryId
+    ? (printedParts || []).find(p => String(p.id) === String(sale.inventoryId)) || null
+    : null;
+  const qty = Math.max(1, Number(sale?.quantity) || 1);
+  const unitCost = linkedPart ? Math.max(0, Number(linkedPart.costPerItem) || 0) : 0;
+  const cogs = unitCost * qty;
+  const netProfit = netPayout - cogs;
+
+  return {
+    itemRevenue,
+    shippingCharged,
+    shippingCost,
+    marketplaceFees,
+    grossRevenue,
+    netPayout,
+    cogs,
+    netProfit,
+    linkedPart,
+    category: linkedPart?.category || null,
+    hasFeesOrShipping: marketplaceFees > 0 || shippingCharged > 0 || shippingCost > 0,
+  };
+};
