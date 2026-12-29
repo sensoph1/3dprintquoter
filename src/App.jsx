@@ -259,7 +259,8 @@ const App = () => {
 
   const navGroups = [
     { id: 'dashboard', name: 'Dashboard', items: ['dashboard'] },
-    { id: 'pricing', name: 'Pricing', items: ['calculator', 'queue', 'quoteHistory', 'requests'] },
+    { id: 'pricing', name: 'Pricing', items: ['calculator', 'quoteHistory', 'requests'] },
+    { id: 'queue', name: 'Print Queue', items: ['queue'] },
     { id: 'commerce', name: 'Events & Sales', items: ['events', 'sales'] },
     { id: 'operations', name: 'Inventory & Costs', items: ['inventory', 'filaments', 'supplies', 'expenses'] },
     { id: 'settings', name: 'Settings', items: ['settings'] },
