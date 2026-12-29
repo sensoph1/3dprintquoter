@@ -11,6 +11,29 @@ export const DEFAULT_QUEUE_SETTINGS = {
   useActiveHours: false,
   activeStartHour: 7,
   activeEndHour: 22,
+  localPrintFolder: '',
+  trackFilamentWaste: false,
+};
+
+export const FAILURE_REASONS = [
+  'Bed Adhesion',
+  'Spaghetti',
+  'Clog / Jam',
+  'Filament Runout',
+  'Power / Crash',
+  'Layer Shift',
+  'Other',
+];
+
+/**
+ * Determine whether a queue item is linked to a sliced G-code file ready for a printer / LAN bridge.
+ */
+export const isSlicedGcodeFile = (fileName = '', accuracy = '') => {
+  const lower = String(fileName || '').toLowerCase();
+  if (lower.endsWith('.gcode.3mf') || lower.endsWith('.gcode') || lower.endsWith('.gco')) {
+    return true;
+  }
+  return accuracy === 'exact' && lower.endsWith('.3mf');
 };
 
 export const getQueueSettings = (library) => ({
@@ -501,4 +524,171 @@ export const buildDayAgenda = (boards = [], events = [], now = new Date(), numDa
   }
 
   return days;
+};
+
+/**
+ * Compute grams & filament cost for a single queue item using current filament library prices.
+ */
+export const computeItemFilamentMetrics = (item, filaments = []) => {
+  let totalGrams = 0;
+  let totalCost = 0;
+  for (const mat of item?.materials || []) {
+    const grams = Math.max(0, Number(mat.grams) || 0);
+    if (grams <= 0) continue;
+    totalGrams += grams;
+    const spool = (filaments || []).find(f => String(f.id) === String(mat.filamentId));
+    if (spool) {
+      const spoolPrice = Math.max(0, parseFloat(spool.price) || 0);
+      const spoolGrams = Math.max(1, parseFloat(spool.grams) || 1000);
+      totalCost += grams * (spoolPrice / spoolGrams);
+    }
+  }
+  return {
+    totalGrams: Math.round(totalGrams * 10) / 10,
+    totalCost: Math.round(totalCost * 100) / 100,
+  };
+};
+
+/**
+ * Aggregate Print Log analytics (success rates, per-printer hours odometer, optional waste metrics).
+ */
+export const computePrintLogStats = (queueItems = [], printers = [], filaments = []) => {
+  const finished = (queueItems || []).filter(
+    i => i.status === 'completed' || i.status === 'failed'
+  );
+
+  let totalCompleted = 0;
+  let totalFailed = 0;
+  let totalLoggedHours = 0;
+  let totalFilamentGrams = 0;
+  let wastedGrams = 0;
+  let wastedCost = 0;
+
+  const printerMap = new Map();
+  for (const p of printers || []) {
+    printerMap.set(String(p.id), {
+      printerId: p.id,
+      printerName: p.name,
+      completed: 0,
+      failed: 0,
+      loggedHours: 0,
+      wastedGrams: 0,
+      wastedCost: 0,
+    });
+  }
+
+  for (const item of finished) {
+    const isCompleted = item.status === 'completed';
+    const estHours = Math.max(0, Number(item.hours) || 0);
+    const actualHours = Number.isFinite(Number(item.actualHours)) && Number(item.actualHours) > 0
+      ? Number(item.actualHours)
+      : estHours;
+    const { totalGrams, totalCost } = computeItemFilamentMetrics(item, filaments);
+
+    const pid = item.printerId !== null && item.printerId !== undefined ? String(item.printerId) : null;
+    const pStats = pid && printerMap.has(pid) ? printerMap.get(pid) : null;
+
+    if (isCompleted) {
+      totalCompleted += 1;
+      totalLoggedHours += actualHours;
+      totalFilamentGrams += totalGrams;
+      if (pStats) {
+        pStats.completed += 1;
+        pStats.loggedHours += actualHours;
+      }
+    } else {
+      totalFailed += 1;
+      const pct = Math.max(0, Math.min(100, Number(item.failedAtPct ?? 50)));
+      const ratio = pct / 100;
+      const failHours = Number.isFinite(Number(item.actualHours)) && Number(item.actualHours) > 0
+        ? Number(item.actualHours)
+        : estHours * ratio;
+      const itemWastedG = totalGrams * ratio;
+      const itemWastedCost = totalCost * ratio;
+
+      totalLoggedHours += failHours;
+      wastedGrams += itemWastedG;
+      wastedCost += itemWastedCost;
+      if (pStats) {
+        pStats.failed += 1;
+        pStats.loggedHours += failHours;
+        pStats.wastedGrams += itemWastedG;
+        pStats.wastedCost += itemWastedCost;
+      }
+    }
+  }
+
+  const totalFinished = totalCompleted + totalFailed;
+  const successRatePct = totalFinished > 0 ? Math.round((totalCompleted / totalFinished) * 100) : null;
+
+  const perPrinter = Array.from(printerMap.values()).map(p => {
+    const total = p.completed + p.failed;
+    return {
+      ...p,
+      loggedHours: Math.round(p.loggedHours * 10) / 10,
+      wastedGrams: Math.round(p.wastedGrams * 10) / 10,
+      wastedCost: Math.round(p.wastedCost * 100) / 100,
+      successRatePct: total > 0 ? Math.round((p.completed / total) * 100) : null,
+    };
+  });
+
+  return {
+    totalCompleted,
+    totalFailed,
+    totalFinished,
+    successRatePct,
+    totalLoggedHours: Math.round(totalLoggedHours * 10) / 10,
+    totalFilamentGrams: Math.round(totalFilamentGrams * 10) / 10,
+    wastedGrams: Math.round(wastedGrams * 10) / 10,
+    wastedCost: Math.round(wastedCost * 100) / 100,
+    perPrinter,
+  };
+};
+
+/**
+ * Format Print Log items into CSV text.
+ */
+export const formatPrintLogCSV = (logItems = [], printers = [], filaments = [], includeWaste = false) => {
+  const esc = (val) => {
+    const str = String(val ?? '');
+    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+  };
+  const headers = [
+    'Date',
+    'Status',
+    'Title',
+    'Printer',
+    'File',
+    'Plate',
+    'Estimated Hours',
+    'Qty',
+    'Filament Grams',
+    'Failure Reason',
+    ...(includeWaste ? ['Failed At %', 'Wasted Grams', 'Wasted Cost'] : []),
+  ];
+
+  const rows = (logItems || []).map((item) => {
+    const printerName = (printers || []).find(p => String(p.id) === String(item.printerId))?.name || 'Unassigned';
+    const { totalGrams, totalCost } = computeItemFilamentMetrics(item, filaments);
+    const pct = item.status === 'failed' ? Math.max(0, Math.min(100, Number(item.failedAtPct ?? 50))) : 0;
+    const wastedG = item.status === 'failed' ? Math.round((totalGrams * (pct / 100)) * 10) / 10 : 0;
+    const wastedC = item.status === 'failed' ? Math.round((totalCost * (pct / 100)) * 100) / 100 : 0;
+    const dateStr = item.completedAt ? new Date(item.completedAt).toLocaleString() : '';
+
+    return [
+      dateStr,
+      item.status,
+      item.title,
+      printerName,
+      item.fileName || '',
+      item.plateName || `Plate ${item.plateIndex || 1}`,
+      Number(item.hours || 0).toFixed(2),
+      item.qty || 1,
+      totalGrams,
+      item.status === 'failed' ? (item.failureReason || '') : '',
+      ...(includeWaste ? [item.status === 'failed' ? `${pct}%` : '', wastedG, wastedC.toFixed(2)] : []),
+    ].map(esc).join(',');
+  });
+
+  return [headers.map(esc).join(','), ...rows].join('\n');
 };

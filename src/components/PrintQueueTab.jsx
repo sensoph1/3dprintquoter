@@ -3,11 +3,11 @@ import {
   ListOrdered, Upload, Play, CheckCircle2, XCircle, RotateCcw,
   Trash2, ArrowUp, ArrowDown, Clock, Printer, Layers, Calendar,
   Settings, Plus, RefreshCw, AlertTriangle, FileBox, Sparkles, Box, X,
-  LayoutGrid, Inbox, ArrowRight, Undo2, Wand2, Pencil
+  LayoutGrid, Inbox, ArrowRight, Undo2, Wand2, Pencil, ClipboardList, Link2
 } from 'lucide-react';
-import Accordion from './Accordion';
 import PrintScheduleCalendar from './PrintScheduleCalendar';
 import PrintTimeEditor from './PrintTimeEditor';
+import PrintLogView from './PrintLogView';
 import generateUniqueId from '../utils/idGenerator';
 import {
   parsePrintFile,
@@ -21,6 +21,7 @@ import {
   findLeastBusyPrinterId,
   formatHoursShort,
   formatScheduleTime,
+  isSlicedGcodeFile,
 } from '../utils/printScheduler';
 import { formatFilamentLabel } from '../utils/filamentPresets';
 import { getJobPlates, getTotalJobHours } from '../utils/plateUtils';
@@ -47,9 +48,10 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
   const settings = getQueueSettings(library);
 
   const [now, setNow] = useState(() => new Date());
-  const [viewMode, setViewMode] = useState('board'); // 'board' | 'timeline' | 'calendar'
+  const [viewMode, setViewMode] = useState('board'); // 'board' | 'timeline' | 'calendar' | 'log'
   const [backlogSort, setBacklogSort] = useState('added'); // 'added' | 'shortest' | 'longest' | 'event'
   const [editingTimeItemId, setEditingTimeItemId] = useState(null);
+  const [linkingItemId, setLinkingItemId] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [addMode, setAddMode] = useState('file'); // 'file' | 'manual'
   const [isDragging, setIsDragging] = useState(false);
@@ -75,6 +77,7 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
   });
 
   const fileInputRef = useRef(null);
+  const linkFileInputRef = useRef(null);
 
   // Refresh live progress / ETAs every 60 seconds
   useEffect(() => {
@@ -182,16 +185,22 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
 
     const plates = stagedFile.plates || [];
     const newItems = [];
+    const slicedReady = isSlicedGcodeFile(stagedFile.fileName, stagedFile.accuracy);
 
     if (splitPlates && plates.length > 1) {
       plates.forEach((plate, idx) => {
+        const plateNum = plate.index || idx + 1;
         newItems.push({
           id: generateUniqueId(),
           title: `${stagedFile.projectName} — ${plate.name || `Plate ${idx + 1}`}`,
           projectName: stagedFile.projectName,
           fileName: stagedFile.fileName,
-          plateIndex: plate.index || idx + 1,
+          plateIndex: plateNum,
           plateName: plate.name || `Plate ${idx + 1}`,
+          plateGcodePath: slicedReady && stagedFile.fileName.toLowerCase().endsWith('.3mf')
+            ? `Metadata/plate_${plateNum}.gcode`
+            : '',
+          isSlicedGcode: slicedReady,
           hours: Math.max(0.05, parseFloat(plate.hours) || 0),
           qty: idx === plates.length - 1 ? (stagedFile.qty || 1) : 1,
           printerId: chosenPrinterId,
@@ -216,6 +225,10 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
         fileName: stagedFile.fileName,
         plateIndex: 1,
         plateName: plates.length > 1 ? `${plates.length} plates` : (plates[0]?.name || 'Plate 1'),
+        plateGcodePath: slicedReady && stagedFile.fileName.toLowerCase().endsWith('.3mf')
+          ? 'Metadata/plate_1.gcode'
+          : '',
+        isSlicedGcode: slicedReady,
         hours: Math.max(0.05, parseFloat(stagedFile.totalHours) || 0),
         qty: stagedFile.qty || 1,
         printerId: chosenPrinterId,
@@ -398,9 +411,17 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
   };
 
   const handleCompletePrint = (item) => {
+    const nowDate = new Date();
+    let actualHours = null;
+    if (item.startedAt) {
+      const startedMs = new Date(item.startedAt).getTime();
+      if (!Number.isNaN(startedMs) && nowDate.getTime() > startedMs) {
+        actualHours = Math.round(((nowDate.getTime() - startedMs) / 3600000) * 100) / 100;
+      }
+    }
     const nextQueue = queue.map(q =>
       q.id === item.id
-        ? { ...q, status: 'completed', completedAt: new Date().toISOString() }
+        ? { ...q, status: 'completed', completedAt: nowDate.toISOString(), ...(actualHours ? { actualHours } : {}) }
         : q
     );
     let extraUpdates = {};
@@ -419,12 +440,23 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
   };
 
   const handleFailPrint = (item) => {
-    const nowIso = new Date().toISOString();
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    let actualHours = null;
+    if (item.startedAt) {
+      const startedMs = new Date(item.startedAt).getTime();
+      if (!Number.isNaN(startedMs) && nowDate.getTime() > startedMs) {
+        actualHours = Math.round(((nowDate.getTime() - startedMs) / 3600000) * 100) / 100;
+      }
+    }
     const failedRecord = {
       ...item,
       id: generateUniqueId(),
       status: 'failed',
       completedAt: nowIso,
+      failedAtPct: typeof item.progressPct === 'number' && item.progressPct > 0 ? item.progressPct : 50,
+      failureReason: '',
+      ...(actualHours ? { actualHours } : {}),
     };
     const requeuedPlate = {
       ...item,
@@ -438,6 +470,75 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
     persistQueue(nextQueue);
     if (showToast) {
       showToast(`Logged failed print — "${item.title}" is back at Ready to Start (or move to backlog)`);
+    }
+  };
+
+  const handleUpdateLogItem = (itemId, patch) => {
+    const nextQueue = queue.map(q => (q.id === itemId ? { ...q, ...patch } : q));
+    persistQueue(nextQueue);
+  };
+
+  const handleStartLinkFile = (itemId) => {
+    setLinkingItemId(itemId);
+    if (linkFileInputRef.current) {
+      linkFileInputRef.current.value = '';
+      linkFileInputRef.current.click();
+    }
+  };
+
+  const handleLinkFileSelected = async (file) => {
+    const targetId = linkingItemId;
+    setLinkingItemId(null);
+    if (!file || !targetId) return;
+    try {
+      const parsed = await parsePrintFile(file);
+      const targetItem = queue.find(q => q.id === targetId);
+      const targetPlateIdx = targetItem?.plateIndex || 1;
+      const matchedPlate = parsed.plates?.find(p => p.index === targetPlateIdx) || parsed.plates?.[0];
+      const defaultFilamentId = filaments[0]?.id || 1;
+      const slicedReady = isSlicedGcodeFile(parsed.fileName, parsed.accuracy);
+
+      let nextMaterials = targetItem?.materials || [];
+      if (matchedPlate?.filaments?.length > 0) {
+        nextMaterials = matchedPlate.filaments.map((f) => ({
+          filamentId: matchFilamentToLibrary(filaments, f).filamentId,
+          grams: Math.round((parseFloat(f.grams) || 0) * 10) / 10,
+        }));
+      } else if (matchedPlate?.totalGrams > 0) {
+        nextMaterials = [{ filamentId: defaultFilamentId, grams: Math.round(matchedPlate.totalGrams * 10) / 10 }];
+      }
+
+      const nextHours = matchedPlate?.hours > 0
+        ? Math.max(0.05, parseFloat(matchedPlate.hours) || 0)
+        : (parsed.totalHours > 0 ? Math.max(0.05, parseFloat(parsed.totalHours) || 0) : targetItem?.hours || 1);
+      const nextPlateNum = matchedPlate?.index || 1;
+
+      const nextQueue = queue.map(q =>
+        q.id === targetId
+          ? {
+              ...q,
+              fileName: parsed.fileName,
+              plateIndex: nextPlateNum,
+              plateGcodePath: slicedReady && parsed.fileName.toLowerCase().endsWith('.3mf')
+                ? `Metadata/plate_${nextPlateNum}.gcode`
+                : '',
+              isSlicedGcode: slicedReady,
+              accuracy: parsed.accuracy,
+              hours: nextHours,
+              materials: nextMaterials,
+            }
+          : q
+      );
+      persistQueue(nextQueue);
+      if (showToast) {
+        showToast(
+          slicedReady
+            ? `Linked sliced file "${parsed.fileName}" (${formatHoursShort(nextHours)}) — bridge ready!`
+            : `Linked "${parsed.fileName}" (${formatHoursShort(nextHours)})`
+        );
+      }
+    } catch (err) {
+      if (showToast) showToast(err?.message || 'Could not read that 3D print file.');
     }
   };
 
@@ -488,6 +589,15 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 duration-700 space-y-6">
+      {/* Hidden input for linking a sliced .gcode.3mf / .3mf to an existing queued plate */}
+      <input
+        ref={linkFileInputRef}
+        type="file"
+        accept=".3mf,.gcode,.gco"
+        className="hidden"
+        onChange={(e) => handleLinkFileSelected(e.target.files?.[0])}
+      />
+
       {/* HEADER */}
       <div className="flex flex-wrap justify-between items-center gap-4">
         <div>
@@ -576,6 +686,35 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
               </div>
             </>
           )}
+
+          <div className="sm:col-span-2 pt-3 border-t border-slate-200/70">
+            <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1.5">
+              Local Sliced Files Folder (Optional — for future LAN Bridge)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. C:\3DPrints\Sliced or ~/3DPrints/Sliced"
+              value={settings.localPrintFolder || ''}
+              onChange={(e) => updateSettings({ localPrintFolder: e.target.value })}
+              className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl font-mono font-bold text-xs text-slate-700"
+            />
+          </div>
+
+          <div className="sm:col-span-2 flex items-center gap-2.5 pt-3 border-t border-slate-200/70">
+            <input
+              id="queue-track-waste-toggle"
+              type="checkbox"
+              checked={Boolean(settings.trackFilamentWaste)}
+              onChange={(e) => updateSettings({ trackFilamentWaste: e.target.checked })}
+              className="!w-4 !h-4 !p-0 rounded"
+            />
+            <label htmlFor="queue-track-waste-toggle" className="text-xs font-bold text-slate-700 cursor-pointer !mb-0 !normal-case !tracking-normal">
+              Track estimated filament waste in Print Log
+              <span className="block text-[10px] text-slate-400 font-medium">
+                Optional: logs estimated wasted grams &amp; material cost on failed prints
+              </span>
+            </label>
+          </div>
         </div>
       )}
 
@@ -979,13 +1118,14 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
         </div>
       )}
 
-      {/* VIEW SWITCHER: BOARD / TIMELINE / WEEK CALENDAR */}
+      {/* VIEW SWITCHER: BOARD / TIMELINE / WEEK CALENDAR / PRINT LOG */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex bg-slate-100 p-1 rounded-2xl border border-slate-200/80">
+        <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-2xl border border-slate-200/80">
           {[
             { id: 'board', label: 'Queue Board', icon: LayoutGrid },
             { id: 'timeline', label: 'Timeline (Gantt)', icon: Clock },
             { id: 'calendar', label: 'Week Calendar', icon: Calendar },
+            { id: 'log', label: 'Print Log', icon: ClipboardList, badge: finishedItems.length || null },
           ].map((tab) => {
             const Icon = tab.icon;
             return (
@@ -1000,6 +1140,13 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
                 }`}
               >
                 <Icon size={13} /> {tab.label}
+                {tab.badge && (
+                  <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-black ${
+                    viewMode === tab.id ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-600'
+                  }`}>
+                    {tab.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1009,12 +1156,27 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
             ? 'Assign from To Be Printed onto a printer, then Start Slot #1'
             : viewMode === 'timeline'
               ? 'Hour-by-hour printer load & overnight runs'
-              : '7-day printer schedule & upcoming Event deadlines'}
+              : viewMode === 'calendar'
+                ? '7-day printer schedule & upcoming Event deadlines'
+                : 'Completed & failed print history, printer hours & success rates'}
         </span>
       </div>
 
       {/* SCHEDULE VIEW CONTENT */}
-      {viewMode !== 'board' ? (
+      {viewMode === 'log' ? (
+        <PrintLogView
+          queue={queue}
+          finishedItems={finishedItems}
+          printers={printers}
+          filaments={filaments}
+          settings={settings}
+          onToggleTrackWaste={(val) => updateSettings({ trackFilamentWaste: val })}
+          onUpdateLogItem={handleUpdateLogItem}
+          onRequeueToBacklog={handleRequeueToBacklog}
+          onDeleteItem={handleDeleteItem}
+          onClearFinished={handleClearFinished}
+        />
+      ) : viewMode !== 'board' ? (
         <PrintScheduleCalendar
           boards={printerBoards}
           backlogCount={summary.backlogCount}
@@ -1119,11 +1281,33 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {item.fileName && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-500 font-mono text-[10px] truncate max-w-[220px]">
-                                  <FileBox size={10} className="text-blue-500 shrink-0" /> {item.fileName}
-                                </span>
-                              )}
+                              {item.fileName ? (
+                                (() => {
+                                  const slicedReady = item.isSlicedGcode || isSlicedGcodeFile(item.fileName, item.accuracy);
+                                  return (
+                                    <span
+                                      title={item.plateGcodePath ? `${item.fileName} (${item.plateGcodePath})` : item.fileName}
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[10px] truncate max-w-[240px] ${
+                                        slicedReady
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                          : 'bg-amber-50 border-amber-200 text-amber-800'
+                                      }`}
+                                    >
+                                      <FileBox size={10} className={slicedReady ? 'text-emerald-600 shrink-0' : 'text-amber-600 shrink-0'} />
+                                      <span className="truncate">{item.fileName}</span>
+                                      {slicedReady && <CheckCircle2 size={9} className="text-emerald-600 shrink-0" />}
+                                    </span>
+                                  );
+                                })()
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => handleStartLinkFile(item.id)}
+                                title="Attach or update sliced .gcode.3mf file for exact time & future LAN bridge"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-500 hover:border-blue-400 hover:text-blue-600 text-[10px] font-bold transition-colors"
+                              >
+                                <Link2 size={10} /> {item.fileName ? 'Swap .3mf' : 'Link .gcode.3mf'}
+                              </button>
                               {linkedEvent && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-black">
                                   <Calendar size={10} /> {linkedEvent.name} ({linkedEvent.date})
@@ -1294,21 +1478,40 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
                           </button>
                         </div>
 
-                        {(item.fileName || linkedProduct) && (
-                          <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[10px] font-bold">
-                            {item.fileName && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 font-mono truncate max-w-[260px]">
-                                <FileBox size={10} className="text-blue-500 shrink-0" />
-                                {item.fileName}
+                        <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[10px] font-bold">
+                          {item.fileName && (() => {
+                            const slicedReady = item.isSlicedGcode || isSlicedGcodeFile(item.fileName, item.accuracy);
+                            return (
+                              <span
+                                title={item.plateGcodePath ? `${item.fileName} (${item.plateGcodePath})` : item.fileName}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono truncate max-w-[260px] ${
+                                  slicedReady
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                                }`}
+                              >
+                                <FileBox size={10} className={slicedReady ? 'text-emerald-600 shrink-0' : 'text-amber-600 shrink-0'} />
+                                <span className="truncate">{item.fileName}</span>
+                                {slicedReady && <CheckCircle2 size={9} className="text-emerald-600 shrink-0" />}
                               </span>
-                            )}
-                            {linkedProduct && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">
-                                <Box size={10} /> +{item.qty || 1} {linkedProduct.name}
-                              </span>
-                            )}
-                          </div>
-                        )}
+                            );
+                          })()}
+                          {!isItemPrinting && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartLinkFile(item.id)}
+                              title="Attach or update sliced .gcode.3mf file for exact time & future LAN bridge"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-500 hover:border-blue-400 hover:text-blue-600 text-[10px] font-bold transition-colors"
+                            >
+                              <Link2 size={10} /> {item.fileName ? 'Swap .3mf' : 'Link .gcode.3mf'}
+                            </button>
+                          )}
+                          {linkedProduct && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">
+                              <Box size={10} /> +{item.qty || 1} {linkedProduct.name}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {/* Reorder & Delete */}
@@ -1569,67 +1772,13 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
         </div>
       )}
 
-      {/* COMPLETED & FAILED HISTORY */}
-      {finishedItems.length > 0 && (
-        <Accordion title={`Recent Completed & Failed Prints (${finishedItems.length})`}>
-          <div className="space-y-2.5">
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleClearFinished}
-                className="text-[10px] font-black uppercase tracking-wider text-red-500 hover:underline"
-              >
-                Clear History
-              </button>
-            </div>
-            {finishedItems.slice(0, 25).map((item) => {
-              const printerName = printers.find(p => String(p.id) === String(item.printerId))?.name || 'To Be Printed';
-              return (
-                <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-50 rounded-xl border border-slate-100"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {item.status === 'completed' ? (
-                      <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                    ) : (
-                      <XCircle size={16} className="text-red-500 shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-xs font-black text-slate-800 truncate">{item.title}</div>
-                      <div className="text-[10px] font-semibold text-slate-400">
-                        {printerName} • {formatHoursShort(item.hours)}
-                        {item.completedAt ? ` • ${new Date(item.completedAt).toLocaleDateString()}` : ''}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleRequeueToBacklog(item)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:border-blue-400 hover:text-blue-600 text-[10px] font-black uppercase tracking-wider transition-colors"
-                    >
-                      <RotateCcw size={10} /> Add to To Be Printed
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteItem(item.id)}
-                      className="p-1 text-slate-300 hover:text-red-500"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </Accordion>
-      )}
-
       {/* FUTURE 1-CLICK BRIDGE NOTICE */}
       <div className="px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200/70 text-[11px] font-medium text-slate-500 flex flex-wrap items-center justify-between gap-2">
         <span>
-          <span className="font-black text-slate-700">Dispatch Mode: Manual (Bambu Studio / Handy)</span> — Assign plates from <span className="font-bold">To Be Printed</span> to a printer, launch Slot #1 in Bambu Studio, then click <span className="font-bold">Start Print</span>.
+          <span className="font-black text-slate-700">Dispatch Mode: Manual (Bambu Studio / Handy)</span> — Link sliced <span className="font-mono font-bold">.gcode.3mf</span> files so plates are ready for a future LAN bridge
+          {settings.localPrintFolder ? (
+            <> (<span className="font-mono text-slate-600">{settings.localPrintFolder}</span>)</>
+          ) : null}.
         </span>
         <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">
           LAN Bridge Ready (Future)
