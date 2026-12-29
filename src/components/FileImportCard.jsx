@@ -122,6 +122,7 @@ const FileImportCard = ({ job, setJob, library, saveToDisk }) => {
     setJob({
       ...job,
       name: parsed.projectName || job.name,
+      sourceFileName: parsed.fileName || '',
       qty: parsed.qty || 1,
       hours: totalHours,
       plates: mappedPlates,

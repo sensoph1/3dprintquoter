@@ -3,10 +3,11 @@ import {
   Calculator, Layers, Package, Receipt,
   Settings as SettingsIcon, History,
   Box, Menu, X, Calendar, Inbox, ShoppingCart, User,
-  LogOut, CreditCard, Sparkles, BarChart3
+  LogOut, CreditCard, Sparkles, BarChart3, ListOrdered
 } from 'lucide-react';
 
 import CalculatorTab from './components/CalculatorTab';
+import PrintQueueTab from './components/PrintQueueTab';
 import FilamentsTab from './components/FilamentsTab';
 import SuppliesTab from './components/SuppliesTab';
 import ExpensesTab from './components/ExpensesTab';
@@ -239,9 +240,11 @@ const App = () => {
   }).length;
   const lowStockFilamentsCount = (library.filaments || []).filter(f => (parseFloat(f.grams) || 0) < 100).length;
   const lowStockSuppliesCount = (library.inventory || []).filter(i => (i.qty || 0) < (i.lowStockThreshold ?? 10)).length;
+  const activeQueueCount = (library.printQueue || []).filter(q => q.status === 'queued' || q.status === 'printing').length;
 
   const tabs = {
     calculator: { name: 'Calculator', shortName: 'Calc', icon: Calculator },
+    queue: { name: 'Print Queue', shortName: 'Queue', icon: ListOrdered, badge: activeQueueCount || null },
     dashboard: { name: 'Dashboard', icon: BarChart3 },
     quoteHistory: { name: 'Estimates', icon: History },
     events: { name: 'Events', icon: Calendar },
@@ -256,7 +259,7 @@ const App = () => {
 
   const navGroups = [
     { id: 'dashboard', name: 'Dashboard', items: ['dashboard'] },
-    { id: 'pricing', name: 'Pricing', items: ['calculator', 'quoteHistory', 'requests'] },
+    { id: 'pricing', name: 'Pricing', items: ['calculator', 'queue', 'quoteHistory', 'requests'] },
     { id: 'commerce', name: 'Events & Sales', items: ['events', 'sales'] },
     { id: 'operations', name: 'Inventory & Costs', items: ['inventory', 'filaments', 'supplies', 'expenses'] },
     { id: 'settings', name: 'Settings', items: ['settings'] },
@@ -768,6 +771,50 @@ const App = () => {
   const handleCancelEdit = () => {
     setEditingJobId(null);
     setJob(getDefaultJob(library));
+  };
+
+  const handleAddJobToQueue = () => {
+    const plates = getJobPlates(job, library.filaments?.[0]?.id || 1);
+    const totalHrs = getTotalJobHours(job);
+    const projectName = (job.name || '').trim() || 'Untitled Print';
+    const createdAt = new Date().toISOString();
+    const isMulti = plates.length > 1;
+
+    const newQueueItems = plates.map((plate, idx) => {
+      const plateHours = isMulti
+        ? (parseFloat(plate.hours) || 0)
+        : (parseFloat(plate.hours) || totalHrs || 0.5);
+      const plateLabel = plate.name || `Plate ${idx + 1}`;
+      return {
+        id: generateUniqueId(),
+        title: isMulti ? `${projectName} — ${plateLabel}` : projectName,
+        projectName,
+        fileName: job.sourceFileName || '',
+        plateIndex: idx + 1,
+        plateName: plateLabel,
+        hours: Math.max(0.05, plateHours),
+        qty: idx === plates.length - 1 ? Math.max(1, parseInt(job.qty, 10) || 1) : 1,
+        printerId: null, // Land in "To Be Printed" backlog first
+        materials: (plate.materials || []).filter(m => (parseFloat(m.grams) || 0) > 0),
+        status: 'queued',
+        eventId: null,
+        inventoryId: reEvaluatePartId && idx === plates.length - 1 ? reEvaluatePartId : null,
+        accuracy: 'calculator',
+        notes: job.notes || '',
+        createdAt,
+        startedAt: null,
+        completedAt: null,
+        externalJobId: null,
+      };
+    });
+
+    saveToDisk({
+      ...library,
+      printQueue: [...(library.printQueue || []), ...newQueueItems],
+    });
+    showToast(
+      `Added ${newQueueItems.length} ${newQueueItems.length === 1 ? 'plate' : 'plates'} to "To Be Printed"!`
+    );
   };
 
   const handleJobLoad = (jobDetails, jobId = null) => {
@@ -1364,12 +1411,20 @@ const App = () => {
                 >
                   <Box size={14} /> Add to Inventory
                 </button>
+                <button
+                  type="button"
+                  onClick={handleAddJobToQueue}
+                  className="mt-2.5 w-full py-3 bg-white/10 hover:bg-white/20 border border-white/20 text-white rounded-2xl font-black text-[10px] uppercase tracking-[0.25em] transition-all flex items-center justify-center gap-2"
+                >
+                  <ListOrdered size={14} /> Add to Print Queue
+                </button>
               </div>
             </div>
           </div>
         ) : (
           <div className="max-w-6xl mx-auto bg-white rounded-studio border border-slate-100 shadow-sm p-4 sm:p-6">
              {activeTab === 'dashboard' && <DashboardTab library={library} history={history} />}
+             {activeTab === 'queue' && <PrintQueueTab library={library} saveToDisk={saveToDisk} showToast={showToast} />}
              {activeTab === 'events' && <EventsTab library={library} history={history} saveToDisk={saveToDisk} tierLimits={tierLimits} onUpgradeClick={() => setUpgradePrompt('events')} />}
              {activeTab === 'sales' && <SalesTab library={library} saveToDisk={saveToDisk} />}
              {activeTab === 'requests' && <RequestsTab session={session} history={history} />}
