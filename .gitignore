@@ -28,3 +28,8 @@ dist-ssr
 node_modules
 dist
 supabase/.temp/
+
+# Local Bambu LAN Bridge secrets & dependencies
+bridge/.env
+bridge/printers.json
+bridge/node_modules/

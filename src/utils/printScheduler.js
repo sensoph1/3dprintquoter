@@ -123,13 +123,26 @@ export const evaluateEventDeadline = (scheduledEnd, event) => {
 };
 
 /**
+ * Check whether a printer_live_status row from the local LAN bridge is online and fresh (within 3 minutes).
+ */
+export const isLiveStatusFresh = (liveRow, now = new Date(), maxAgeMs = 180000) => {
+  if (!liveRow || !liveRow.online || !liveRow.updated_at) return false;
+  const updatedMs = new Date(liveRow.updated_at).getTime();
+  if (Number.isNaN(updatedMs)) return false;
+  return (now.getTime() - updatedMs) <= maxAgeMs;
+};
+
+/**
  * Compute per-printer schedules for all active (`printing` and `queued`) print queue items.
+ * When live telemetry from the local Bambu LAN bridge is fresh and RUNNING, Slot #1 automatically
+ * uses the printer's exact progress % and remaining minutes so downstream ETAs stay accurate.
  */
 export const computePrinterSchedules = (
   queueItems = [],
   printers = [],
   settings = DEFAULT_QUEUE_SETTINGS,
-  now = new Date()
+  now = new Date(),
+  liveStatusMap = {}
 ) => {
   const swapMs = Math.max(0, Number(settings?.swapBufferMinutes) || 0) * 60000;
   const activeItems = (queueItems || []).filter(
@@ -153,7 +166,7 @@ export const computePrinterSchedules = (
     }
   }
 
-  const scheduleList = (items) => {
+  const scheduleList = (items, liveRow = null) => {
     const printing = items.filter(i => i.status === 'printing');
     const queued = items.filter(i => i.status === 'queued');
     // Enforce at most one active printing plate at Slot #1; any extra stay ordered behind it
@@ -161,6 +174,9 @@ export const computePrinterSchedules = (
     const overflowPrinting = printing.slice(1).map(i => ({ ...i, status: 'queued', startedAt: null }));
     const ordered = [...activeTop, ...overflowPrinting, ...queued];
     const hasActivePrint = activeTop.length > 0;
+    const isLiveOnline = isLiveStatusFresh(liveRow, now);
+    const liveState = String(liveRow?.gcode_state || '').toUpperCase();
+    const isLiveRunning = isLiveOnline && (liveState === 'RUNNING' || liveState === 'PREPARE' || liveState === 'PAUSE');
 
     let cursor = new Date(now.getTime());
     let totalRemainingHours = 0;
@@ -176,15 +192,24 @@ export const computePrinterSchedules = (
       let scheduledEnd;
       let progressPct = 0;
       let remainingHours = durationHours;
+      let isLiveSynced = false;
 
       if (item.status === 'printing') {
         const started = item.startedAt ? new Date(item.startedAt) : new Date(now.getTime());
         scheduledStart = Number.isNaN(started.getTime()) ? new Date(now.getTime()) : started;
-        const rawEnd = new Date(scheduledStart.getTime() + durationMs);
-        scheduledEnd = rawEnd > now ? rawEnd : new Date(now.getTime());
-        const elapsedMs = Math.max(0, now.getTime() - scheduledStart.getTime());
-        progressPct = Math.min(100, Math.round((elapsedMs / Math.max(1, durationMs)) * 100));
-        remainingHours = Math.max(0, (scheduledEnd.getTime() - now.getTime()) / 3600000);
+        if (idx === 0 && isLiveRunning && typeof liveRow.remaining_minutes === 'number') {
+          const liveRemMs = Math.max(0, liveRow.remaining_minutes) * 60000;
+          scheduledEnd = new Date(now.getTime() + liveRemMs);
+          remainingHours = liveRemMs / 3600000;
+          progressPct = Math.max(0, Math.min(100, Math.round(Number(liveRow.progress_pct) || 0)));
+          isLiveSynced = true;
+        } else {
+          const rawEnd = new Date(scheduledStart.getTime() + durationMs);
+          scheduledEnd = rawEnd > now ? rawEnd : new Date(now.getTime());
+          const elapsedMs = Math.max(0, now.getTime() - scheduledStart.getTime());
+          progressPct = Math.min(100, Math.round((elapsedMs / Math.max(1, durationMs)) * 100));
+          remainingHours = Math.max(0, (scheduledEnd.getTime() - now.getTime()) / 3600000);
+        }
         cursor = new Date(scheduledEnd.getTime());
       } else {
         const candidateStart = idx === 0
@@ -200,6 +225,7 @@ export const computePrinterSchedules = (
         ...item,
         slotIndex: idx,
         canStart: idx === 0 && !hasActivePrint && item.status === 'queued',
+        isLiveSynced,
         scheduledStart,
         scheduledEnd,
         progressPct,
@@ -215,13 +241,29 @@ export const computePrinterSchedules = (
       totalHours: Math.round(totalHours * 100) / 100,
       remainingHours: Math.round(totalRemainingHours * 100) / 100,
       estimatedFinish: scheduled.length > 0 ? scheduled[scheduled.length - 1].scheduledEnd : null,
+      liveStatus: liveRow || null,
+      isLiveOnline,
     };
   };
 
-  const printerBoards = (printers || []).map((printer) => ({
-    printer,
-    ...scheduleList(buckets.get(String(printer.id)) || []),
-  }));
+  const liveRows = Object.values(liveStatusMap || {});
+  const findLiveRowForPrinter = (printer) => {
+    const byKey = liveStatusMap ? liveStatusMap[String(printer.id)] : null;
+    if (byKey) return byKey;
+    const normName = String(printer.name || '').trim().toLowerCase();
+    if (!normName) return null;
+    return liveRows.find(
+      row => String(row?.printer_name || '').trim().toLowerCase() === normName
+    ) || null;
+  };
+
+  const printerBoards = (printers || []).map((printer) => {
+    const liveRow = findLiveRowForPrinter(printer);
+    return {
+      printer,
+      ...scheduleList(buckets.get(String(printer.id)) || [], liveRow),
+    };
+  });
 
   const backlogHours = Math.round(
     unassigned.reduce((sum, item) => sum + Math.max(0.05, Number(item.hours) || 0), 0) * 100

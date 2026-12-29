@@ -3,8 +3,10 @@ import {
   ListOrdered, Upload, Play, CheckCircle2, XCircle, RotateCcw,
   Trash2, ArrowUp, ArrowDown, Clock, Printer, Layers, Calendar,
   Settings, Plus, RefreshCw, AlertTriangle, FileBox, Sparkles, Box, X,
-  LayoutGrid, Inbox, ArrowRight, Undo2, Wand2, Pencil, ClipboardList, Link2
+  LayoutGrid, Inbox, ArrowRight, Undo2, Wand2, Pencil, ClipboardList, Link2,
+  Wifi, WifiOff, Thermometer
 } from 'lucide-react';
+import { supabase } from '../supabaseClient';
 import PrintScheduleCalendar from './PrintScheduleCalendar';
 import PrintTimeEditor from './PrintTimeEditor';
 import PrintLogView from './PrintLogView';
@@ -17,6 +19,7 @@ import {
   getQueueSettings,
   computePrinterSchedules,
   computeQueueFilamentTotals,
+  computeSyncedRemainingTiming,
   evaluateEventDeadline,
   findLeastBusyPrinterId,
   formatHoursShort,
@@ -39,7 +42,7 @@ const getDurationBadgeStyle = (hours) => {
   return 'bg-teal-100 text-teal-800 border-teal-200'; // quick print
 };
 
-const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
+const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
   const queue = library.printQueue || [];
   const printers = library.printers || [];
   const filaments = library.filaments || [];
@@ -48,6 +51,7 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
   const settings = getQueueSettings(library);
 
   const [now, setNow] = useState(() => new Date());
+  const [liveStatusMap, setLiveStatusMap] = useState({});
   const [viewMode, setViewMode] = useState('board'); // 'board' | 'timeline' | 'calendar' | 'log'
   const [backlogSort, setBacklogSort] = useState('added'); // 'added' | 'shortest' | 'longest' | 'event'
   const [editingTimeItemId, setEditingTimeItemId] = useState(null);
@@ -85,6 +89,67 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
     return () => clearInterval(timer);
   }, []);
 
+  // Fetch & subscribe to real-time Bambu LAN bridge telemetry (printer_live_status)
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId) return undefined;
+
+    let cancelled = false;
+
+    const loadLiveStatus = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('printer_live_status')
+          .select('*')
+          .eq('user_id', userId);
+        if (error || cancelled || !Array.isArray(data)) return;
+        const map = {};
+        for (const row of data) {
+          map[String(row.printer_key)] = row;
+        }
+        setLiveStatusMap(map);
+      } catch {
+        // Table not migrated yet or offline — stay silent and use manual mode
+      }
+    };
+
+    loadLiveStatus();
+
+    const channel = supabase
+      .channel(`printer-live-${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'printer_live_status',
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          if (cancelled) return;
+          if (payload.eventType === 'DELETE' && payload.old?.printer_key) {
+            setLiveStatusMap(prev => {
+              const next = { ...prev };
+              delete next[String(payload.old.printer_key)];
+              return next;
+            });
+          } else if (payload.new?.printer_key) {
+            setLiveStatusMap(prev => ({
+              ...prev,
+              [String(payload.new.printer_key)]: payload.new,
+            }));
+            setNow(new Date());
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      supabase.removeChannel(channel);
+    };
+  }, [session?.user?.id]);
+
   // Auto-repair any duplicate plate IDs already saved in printQueue
   useEffect(() => {
     const savedQueue = library.printQueue;
@@ -115,8 +180,11 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
     queue,
     printers,
     settings,
-    now
+    now,
+    liveStatusMap
   );
+  const liveConnectedCount = printerBoards.filter(b => b.isLiveOnline).length;
+  const offlinePrinterNames = printerBoards.filter(b => !b.isLiveOnline).map(b => b.printer.name);
   const filamentTotals = computeQueueFilamentTotals(queue, filaments);
   const finishedItems = queue
     .filter(i => i.status === 'completed' || i.status === 'failed')
@@ -389,6 +457,22 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
         : q
     );
     persistQueue(nextQueue);
+  };
+
+  const handleStartAndSyncLive = (item, liveStatus) => {
+    if (!item || item.printerId === null || item.printerId === undefined) return;
+    const remHours = Math.max(0, (Number(liveStatus?.remaining_minutes) || 0) / 60);
+    const synced = remHours > 0
+      ? computeSyncedRemainingTiming(item.hours, remHours, new Date())
+      : { startedAt: new Date().toISOString(), hours: item.hours };
+    const nextQueue = queue.map(q =>
+      q.id === item.id
+        ? { ...q, status: 'printing', ...synced, completedAt: null }
+        : q
+    );
+    setNow(new Date());
+    persistQueue(nextQueue);
+    if (showToast) showToast(`Started "${item.title}" & synced ETA from live printer!`);
   };
 
   const handleUnstartPrint = (item) => {
@@ -715,6 +799,27 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
               </span>
             </label>
           </div>
+
+          {printers.length > 0 && (
+            <div className="sm:col-span-2 lg:col-span-4 pt-3 border-t border-slate-200/70">
+              <div className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1.5">
+                LAN Bridge Printer IDs (for <span className="font-mono normal-case">bridge/printers.json</span>)
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {printers.map((p) => (
+                  <span
+                    key={p.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700"
+                  >
+                    <span>{p.name}:</span>
+                    <code className="px-1.5 py-0.5 rounded bg-slate-100 text-blue-700 font-mono text-[10px]">
+                      &quot;printerId&quot;: &quot;{String(p.id)}&quot;
+                    </code>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1720,7 +1825,7 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
                     <div className="text-right shrink-0">
                       {isPrinting ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[9px] font-black uppercase tracking-wider">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> Printing
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> {topItem?.isLiveSynced ? 'Printing • Live' : 'Printing'}
                         </span>
                       ) : hasQueue ? (
                         <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[9px] font-black uppercase tracking-wider">
@@ -1738,6 +1843,117 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
                       )}
                     </div>
                   </div>
+
+                  {/* LIVE BAMBU LAN BRIDGE TELEMETRY STRIP */}
+                  {board.liveStatus && (() => {
+                    const live = board.liveStatus;
+                    const liveState = String(live.gcode_state || 'IDLE').toUpperCase();
+                    const isOnline = board.isLiveOnline;
+                    const isLiveRunning = isOnline && (liveState === 'RUNNING' || liveState === 'PREPARE' || liveState === 'PAUSE');
+                    const amsTrays = Array.isArray(live.ams_trays) ? live.ams_trays : [];
+
+                    return (
+                      <div className={`px-4 py-2.5 border-b text-[11px] space-y-2 ${
+                        isOnline ? 'bg-slate-900 text-slate-100 border-slate-800' : 'bg-slate-100 text-slate-500 border-slate-200/80'
+                      }`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            {isOnline ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[9px] font-black uppercase tracking-wider">
+                                <Wifi size={10} /> Live • {liveState}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 text-slate-500 text-[9px] font-black uppercase tracking-wider">
+                                <WifiOff size={10} /> Bridge Offline
+                              </span>
+                            )}
+                            {isOnline && (live.nozzle_temp !== null || live.bed_temp !== null) && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-300">
+                                <Thermometer size={10} className="text-amber-400" />
+                                {live.nozzle_temp !== null ? `${Math.round(live.nozzle_temp)}°` : '—'} / {live.bed_temp !== null ? `${Math.round(live.bed_temp)}°C` : '—'}
+                              </span>
+                            )}
+                            {isOnline && live.total_layer_num > 0 && (
+                              <span className="text-[10px] font-bold text-slate-300">
+                                Layer {live.layer_num ?? 0}/{live.total_layer_num}
+                              </span>
+                            )}
+                            {isLiveRunning && (
+                              <span className="text-[10px] font-black text-emerald-300">
+                                {live.progress_pct}% • {formatHoursShort((live.remaining_minutes || 0) / 60)} left
+                              </span>
+                            )}
+                          </div>
+
+                          {isOnline && amsTrays.length > 0 && (
+                            <div className="flex items-center gap-1 shrink-0" title="Live AMS slots">
+                              <span className="text-[9px] font-bold text-slate-400 mr-0.5">AMS</span>
+                              {amsTrays.map((t) => (
+                                <span
+                                  key={t.slot}
+                                  title={`AMS Slot ${t.slot}: ${t.subBrand || t.type} (${t.color})`}
+                                  className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                                  style={{ backgroundColor: t.color }}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {isOnline && (live.subtask_name || live.current_file) && isLiveRunning && (
+                          <div className="text-[10px] font-mono text-slate-400 truncate">
+                            Printer running: <span className="text-slate-200">{live.subtask_name || live.current_file}</span>
+                          </div>
+                        )}
+
+                        {/* Smart 1-click Live Sync Prompts */}
+                        {isLiveRunning && topItem && topItem.canStart && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-700/80">
+                            <span className="text-[10px] font-bold text-blue-300">
+                              Printer is running — sync with Slot #1?
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleStartAndSyncLive(topItem, live)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-500 hover:bg-blue-400 text-white text-[10px] font-black uppercase tracking-wider transition-colors"
+                            >
+                              <Play size={10} /> Start Slot #1 &amp; Sync
+                            </button>
+                          </div>
+                        )}
+
+                        {isOnline && liveState === 'FINISH' && topItem && topItem.status === 'printing' && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-700/80">
+                            <span className="text-[10px] font-bold text-emerald-300">
+                              Printer reported Finished!
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCompletePrint(topItem)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-white text-[10px] font-black uppercase tracking-wider transition-colors"
+                            >
+                              <CheckCircle2 size={10} /> Mark Slot #1 Complete
+                            </button>
+                          </div>
+                        )}
+
+                        {isOnline && liveState === 'FAILED' && topItem && topItem.status === 'printing' && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-700/80">
+                            <span className="text-[10px] font-bold text-red-300">
+                              Printer reported a Failed print!
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleFailPrint(topItem)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500 hover:bg-red-400 text-white text-[10px] font-black uppercase tracking-wider transition-colors"
+                            >
+                              <XCircle size={10} /> Log Failure &amp; Reset
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Printer Queue Body */}
                   <div className="p-4 space-y-3 flex-1">
@@ -1772,17 +1988,35 @@ const PrintQueueTab = ({ library, saveToDisk, showToast }) => {
         </div>
       )}
 
-      {/* FUTURE 1-CLICK BRIDGE NOTICE */}
+      {/* LAN BRIDGE STATUS FOOTER */}
       <div className="px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200/70 text-[11px] font-medium text-slate-500 flex flex-wrap items-center justify-between gap-2">
         <span>
-          <span className="font-black text-slate-700">Dispatch Mode: Manual (Bambu Studio / Handy)</span> — Link sliced <span className="font-mono font-bold">.gcode.3mf</span> files so plates are ready for a future LAN bridge
+          <span className="font-black text-slate-700">
+            {liveConnectedCount > 0 ? 'Bambu LAN Bridge: Live Sync Active' : 'Dispatch Mode: Manual (Bambu Studio / Handy)'}
+          </span>{' '}
+          — {liveConnectedCount > 0
+            ? 'Progress, remaining minutes, temps & AMS slots sync automatically from your local bridge.'
+            : 'Run the local bridge/ daemon for live progress & ETA sync (see bridge/README.md).'}
           {settings.localPrintFolder ? (
-            <> (<span className="font-mono text-slate-600">{settings.localPrintFolder}</span>)</>
-          ) : null}.
+            <> Folder: <span className="font-mono text-slate-600">{settings.localPrintFolder}</span></>
+          ) : null}
         </span>
-        <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">
-          LAN Bridge Ready (Future)
-        </span>
+        {liveConnectedCount > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {offlinePrinterNames.length > 0 && (
+              <span className="text-[10px] font-bold text-slate-400">
+                Not live: <span className="text-slate-600">{offlinePrinterNames.join(', ')}</span>
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">
+              <Wifi size={11} /> {liveConnectedCount}/{printers.length} Live
+            </span>
+          </div>
+        ) : (
+          <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">
+            LAN Bridge Ready
+          </span>
+        )}
       </div>
     </div>
   );

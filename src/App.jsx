@@ -1425,7 +1425,7 @@ const App = () => {
         ) : (
           <div className="max-w-6xl mx-auto bg-white rounded-studio border border-slate-100 shadow-sm p-4 sm:p-6">
              {activeTab === 'dashboard' && <DashboardTab library={library} history={history} />}
-             {activeTab === 'queue' && <PrintQueueTab library={library} saveToDisk={saveToDisk} showToast={showToast} />}
+             {activeTab === 'queue' && <PrintQueueTab library={library} saveToDisk={saveToDisk} showToast={showToast} session={session} />}
              {activeTab === 'events' && <EventsTab library={library} history={history} saveToDisk={saveToDisk} tierLimits={tierLimits} onUpgradeClick={() => setUpgradePrompt('events')} />}
              {activeTab === 'sales' && <SalesTab library={library} saveToDisk={saveToDisk} />}
              {activeTab === 'requests' && <RequestsTab session={session} history={history} />}

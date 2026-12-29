@@ -1,0 +1,26 @@
+# Example Linux user systemd service (auto-starts on boot & restarts on crash).
+# Copy to ~/.config/systemd/user/bambu-bridge.service and replace paths as needed.
+#
+# Enable & start:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now bambu-bridge.service
+#   loginctl enable-linger $USER
+#
+# View logs:
+#   journalctl --user -u bambu-bridge.service -f
+
+[Unit]
+Description=3DPrintCompanion Bambu LAN Live Status Bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/zombie/programming/3dpricing/my-3d-calculator-gemini/bridge
+ExecStart=/usr/bin/env node /home/zombie/programming/3dpricing/my-3d-calculator-gemini/bridge/index.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,15 @@
+{
+  "name": "3dprintcompanion-bambu-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local LAN Bambu Lab MQTT -> Supabase live status sync bridge for 3DPrintCompanion",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.91.0",
+    "dotenv": "^16.4.7",
+    "mqtt": "^5.10.4"
+  }
+}
