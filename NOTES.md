@@ -2,18 +2,23 @@
 
 ## Pending Ideas for enhancements
 
+### Pricing & Marketplace Fees
+- [x] Marketplace fees & shipping support (Etsy, eBay, Shopify, custom channels)
+  - Configurable sales channel fee presets in Settings (Etsy, eBay, Shopify, Square/In-Person, Custom) + default estimated shipping cost
+  - Shipping & packaging costs per job/listing with buyer-paid vs. "Free Shipping" toggle
+  - Calculator & Pricing Engine integration: Online Price Box with fee breakdown, net profit comparison, and back-calculated listing price
+  - Sales tracking & Dashboard integration: channel, marketplace fees, `shippingCharged`, actual `shippingCost`, and net payout analytics
+
 ### Organization & Suite Structure
-- [ ] Category, Collection/Series & Suite Reorganization
+- [ ] Category, Collection/Series & Suite Reorganization *(partially complete)*
   - **Product Categories vs. Collections/Series:**
-    - Shift default retail categories toward product types (`Articulated / Flexi`, `Fidgets`, `Desk & Tech`, `Home & Planters`, `Keychains`, `Gaming`, `Seasonal`, `Custom`) to pair cleanly with per-category low-stock thresholds
-    - Add optional `collection` / `series` field on Inventory items (and Estimates) for designer lineups (e.g. `Skelly Dinos`, `Crystal Dragons`) with a `Group by: Category | Collection` view/filter in Inventory
+    - [ ] Shift default retail categories toward product types (`Articulated / Flexi`, `Fidgets`, `Desk & Tech`, `Home & Planters`, `Keychains`, `Gaming`, `Seasonal`, `Custom`) to pair cleanly with per-category low-stock thresholds
+    - [ ] Add optional `collection` / `series` field on Inventory items (and Estimates) for designer lineups (e.g. `Skelly Dinos`, `Crystal Dragons`) with a `Group by: Category | Collection` view/filter in Inventory
   - **Separate Physical Stock from Financial Expenses:**
-    - Move Filaments and Non-3D Components/Packaging (`library.inventory`) under **Inventory** (`Products` | `Filaments` | `Components & Packaging`)
-    - Keep **Expenses** strictly for financial overhead (subscriptions, event booth fees, postage/shipping, misc expenses)
-    - Consider grouping top-level nav by workflow stage (`Dashboard`, `Pricing`, `Inventory`, `Events & Sales`, `Expenses & Settings`)
+    - [x] Dedicated tabs under Inventory & Costs (`Products` | `Filaments` | `Supplies` | `Expenses`) + top-level `Print Queue` nav item
   - **Shipping & Sales Analytics:**
-    - Add separate shipping fields on Sales (`shippingCharged`, `shippingCost`, fulfillment status) so postage doesn't skew product unit margins
-    - Roll up Dashboard "Profit by Category" from actual Sales linked to Inventory items (in addition to Estimates)
+    - [x] Separate shipping fields on Sales (`shippingCharged`, `shippingCost`, channel & fees) + Dashboard payout analytics
+    - [ ] Roll up Dashboard "Profit by Category" from actual Sales linked to Inventory items (in addition to Estimates)
 
 ### Events & Sales
 - [x] Sales tracker — dedicated Sales tab, separate from Estimates
@@ -38,21 +43,14 @@
   - Charts: Revenue over time (line), Top sellers (bar), Profit by category (pie)
   - Data from library.sales + history (sold estimates)
 
-- [ ] Print failure tracking - Factor failed prints into true costs
-  - Option A: Simple failure rate % per printer, auto-factor into cost calculations
-  - Option B: Log individual failures with reasons (bed adhesion, jam, etc.)
-  - Option C: Both - default rate + refine with actual logged failures
-  - Show stats: "Bambu X1C: 3% failure rate (2/67 prints)"
-  - Cost calculation: `baseCost * (1 + failureRate)`
-  - Add `failureRate` field to printers in Settings
-  - Optional: failure log with date, printer, material, reason, grams wasted
+- [ ] Print failure tracking in Pricing *(partially complete — Print Log now tracks failures)*
+  - [x] Print Log tracks individual failed prints with optional failure reasons, per-printer success rates, and optional wasted grams/cost
+  - [ ] Add `failureRate %` field to printers in Settings and optionally factor `baseCost * (1 + failureRate)` into Calculator quotes
 
-- [ ] Time tracking - Log actual print time vs estimated to improve quotes
-  - After completing a job, prompt: "Actual print time?"
-  - Compare estimated vs actual, show accuracy %
-  - Over time, suggest calibration: "Your estimates are 15% low on average"
-  - Per-printer time accuracy stats
-  - Could integrate with OctoPrint/Bambu API for automatic tracking (advanced)
+- [ ] Time tracking calibration *(partially complete — Print Log records actual hours)*
+  - [x] Records actual elapsed hours on completed/failed prints and supports inline duration/start/remaining-time sync
+  - [ ] Compare estimated vs actual accuracy % per printer and suggest calibration ("Your estimates are 12% low on average")
+  - [ ] Optional local LAN bridge for automatic Bambu progress sync & 1-click `.gcode.3mf` dispatch
 
 ### Workflow
 - [x] Bulk event import - Mass add events quickly
@@ -67,14 +65,13 @@
   - Hard: Apple Calendar via CalDAV
   - Recommended: Start with .ics downloads for universal compatibility
 
-- [ ] Print queue - Track what's currently printing, what's queued
-  - New section or tab: Print Queue
-  - Add jobs from Calculator: "Add to Queue" button
-  - Status: Queued → Printing → Completed/Failed
-  - Drag to reorder queue
-  - Assign to specific printer
-  - Timer/progress indicator (manual update or API integration)
-  - Mark complete → auto-log to Quote History
+- [x] Print queue & `.3mf` Print Scheduler — dedicated top-level Print Queue tab
+  - 3-step workflow: Add to **To Be Printed** backlog (with duration sorting) → Assign to a Printer Queue (Slot #1 + Waiting Queue) → Start Slot #1
+  - Drop `.3mf` / `.gcode.3mf` / `.stl` / `.gcode` directly onto queue (splits multi-plate files) + **Add to Print Queue** button in Calculator
+  - **Timeline (Gantt)** view (24h / 3-Day / 7-Day, live Now line, swap-window shading, Event deadline markers) & **Week Calendar** view
+  - Inline **Edit Time / Duration** (Total Duration `Xh Ym`, Actual Start Time, Sync Time Left from Bambu Handy, Quick Nudge)
+  - **Print Log** view with per-printer odometer/success rate, optional failure reasons, opt-in filament waste tracking, and CSV export
+  - Bridge-ready `.gcode.3mf` linking (`Link .gcode.3mf`, `plateGcodePath`, optional Local Sliced Files Folder) for future LAN bridge
 
 - [ ] Reorder suggestions - "Low on Phone Stands, event in 2 weeks"
   - Analyze: upcoming events + current inventory + historical sales
@@ -174,6 +171,10 @@ No code changes needed — config only:
 ## Completed
 
 ### Recent
+- [x] 3MF, STL, and G-code file import with multi-plate support, brand field, color presets, and quick-add missing filaments
+- [x] Inline sale editing and auto-rename for unknown Square items
+- [x] Marketplace fee presets, default shipping cost, Calculator Online Price Box, and Dashboard payout analytics
+- [x] 3-step Print Queue, Gantt Timeline, Week Calendar, Print Log (with optional waste tracking), and `.gcode.3mf` linking
 - [x] Rebranded to 3DPrintCompanion (was PrintPrice Pro, then 3DPrintCalc)
 - [x] Offline mode when Supabase is unreachable
 - [x] Stripe subscription integration (monthly $6, yearly $60 Pro plans)
