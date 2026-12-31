@@ -2,8 +2,14 @@ import React, { useState, useRef } from 'react';
 import {
   Upload, FileBox, CheckCircle2, AlertTriangle, X,
   Layers, Clock, Scale, Printer, Sparkles, RefreshCw,
-  Plus, Palette, Search, Check
+  Plus, Palette, Search, Check, HardDrive, ExternalLink
 } from 'lucide-react';
+import {
+  getLocalBridgePrefs,
+  isLocalBridgeConfigured,
+  saveFileToLocalBridge,
+  openFileInSlicer,
+} from '../utils/localBridgeClient';
 import {
   parsePrintFile,
   estimateFromMesh,
@@ -52,6 +58,9 @@ const FileImportCard = ({ job, setJob, library, saveToDisk }) => {
   const [quickAdd, setQuickAdd] = useState(null);
   const [presetPickerRowIdx, setPresetPickerRowIdx] = useState(null);
   const [presetQuery, setPresetQuery] = useState('');
+  const [lastRawFile, setLastRawFile] = useState(null);
+  const [savedLibraryName, setSavedLibraryName] = useState('');
+  const [librarySaving, setLibrarySaving] = useState(false);
   const fileInputRef = useRef(null);
 
   const defaultFilamentId = library.filaments?.[0]?.id || 1;
@@ -346,6 +355,18 @@ const FileImportCard = ({ job, setJob, library, saveToDisk }) => {
       }
 
       applyParsedToJob(parsed, initialEst);
+      setLastRawFile(file);
+      setSavedLibraryName('');
+
+      // Optionally auto-archive to local library if enabled in Settings -> Local Print Bridge
+      const bridgePrefs = getLocalBridgePrefs();
+      if (bridgePrefs.token && bridgePrefs.autoSaveOnCalc) {
+        saveFileToLocalBridge(file).then((saved) => {
+          if (saved.ok && saved.data?.fileName) {
+            setSavedLibraryName(saved.data.fileName);
+          }
+        });
+      }
     } catch (err) {
       setError(err?.message || 'Failed to parse 3D print file.');
     } finally {
@@ -622,7 +643,36 @@ const FileImportCard = ({ job, setJob, library, saveToDisk }) => {
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {isLocalBridgeConfigured() && lastRawFile && (
+                savedLibraryName ? (
+                  <button
+                    type="button"
+                    onClick={() => openFileInSlicer(savedLibraryName)}
+                    title={`Open ${savedLibraryName} in your local slicer`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-[11px] font-bold transition-all"
+                  >
+                    <ExternalLink size={12} /> Open in Slicer
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={librarySaving}
+                    onClick={async () => {
+                      setLibrarySaving(true);
+                      const saved = await saveFileToLocalBridge(lastRawFile);
+                      setLibrarySaving(false);
+                      if (saved.ok && saved.data?.fileName) {
+                        setSavedLibraryName(saved.data.fileName);
+                      }
+                    }}
+                    title="Save a copy to your Local Print Library folder"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:text-emerald-700 hover:border-emerald-300 text-[11px] font-bold transition-all disabled:opacity-50"
+                  >
+                    <HardDrive size={12} /> {librarySaving ? 'Saving...' : 'Save to Library'}
+                  </button>
+                )
+              )}
               <button
                 type="button"
                 onClick={triggerPicker}

@@ -4,9 +4,16 @@ import {
   Trash2, ArrowUp, ArrowDown, Clock, Printer, Layers, Calendar,
   Settings, Plus, RefreshCw, AlertTriangle, FileBox, Sparkles, Box, X,
   LayoutGrid, Inbox, ArrowRight, Undo2, Wand2, Pencil, ClipboardList, Link2,
-  Wifi, WifiOff, Thermometer
+  Wifi, WifiOff, Thermometer, ExternalLink, MessageSquare
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
+import {
+  getLocalBridgePrefs,
+  isLocalBridgeConfigured,
+  saveFileToLocalBridge,
+  openFileInSlicer,
+  deleteFileFromLocalBridge,
+} from '../utils/localBridgeClient';
 import PrintScheduleCalendar from './PrintScheduleCalendar';
 import PrintTimeEditor from './PrintTimeEditor';
 import PrintLogView from './PrintLogView';
@@ -62,6 +69,7 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
   const [isParsing, setIsParsing] = useState(false);
   const [parseError, setParseError] = useState(null);
   const [stagedFile, setStagedFile] = useState(null);
+  const [stagedRawFile, setStagedRawFile] = useState(null);
   const [splitPlates, setSplitPlates] = useState(true);
   const [stagePrinterId, setStagePrinterId] = useState(''); // Default: To Be Printed backlog
   const [stageEventId, setStageEventId] = useState('');
@@ -185,6 +193,7 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
   );
   const liveConnectedCount = printerBoards.filter(b => b.isLiveOnline).length;
   const offlinePrinterNames = printerBoards.filter(b => !b.isLiveOnline).map(b => b.printer.name);
+  const bridgePaired = isLocalBridgeConfigured();
   const filamentTotals = computeQueueFilamentTotals(queue, filaments);
   const finishedItems = queue
     .filter(i => i.status === 'completed' || i.status === 'failed')
@@ -221,6 +230,7 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
     try {
       const parsed = await parsePrintFile(file);
       setStagedFile(parsed);
+      setStagedRawFile(file);
       setSplitPlates((parsed.plates?.length || 1) > 1);
       setStagePrinterId(''); // Always default to "To Be Printed" backlog
       setStageEventId('');
@@ -233,13 +243,23 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
     }
   };
 
-  const handleConfirmStagedFile = () => {
+  const handleConfirmStagedFile = async () => {
     if (!stagedFile) return;
     const defaultFilamentId = filaments[0]?.id || 1;
     const chosenPrinterId = stagePrinterId !== '' ? Number(stagePrinterId) || stagePrinterId : null;
     const chosenEventId = stageEventId ? parseInt(stageEventId, 10) : null;
     const chosenInvId = stageInventoryId ? (printedParts.find(p => String(p.id) === String(stageInventoryId))?.id ?? null) : null;
     const createdAt = new Date().toISOString();
+
+    // Auto-archive to local file library if bridge is paired and auto-save is enabled
+    let archivedFileName = '';
+    const bridgePrefs = getLocalBridgePrefs();
+    if (stagedRawFile && bridgePrefs.token && bridgePrefs.autoSaveOnQueue) {
+      const saved = await saveFileToLocalBridge(stagedRawFile);
+      if (saved.ok && saved.data?.fileName) {
+        archivedFileName = saved.data.fileName;
+      }
+    }
 
     const mapPlateMaterials = (plate) => {
       if (plate.filaments && plate.filaments.length > 0) {
@@ -263,6 +283,7 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
           title: `${stagedFile.projectName} — ${plate.name || `Plate ${idx + 1}`}`,
           projectName: stagedFile.projectName,
           fileName: stagedFile.fileName,
+          libraryFileName: archivedFileName,
           plateIndex: plateNum,
           plateName: plate.name || `Plate ${idx + 1}`,
           plateGcodePath: slicedReady && stagedFile.fileName.toLowerCase().endsWith('.3mf')
@@ -291,6 +312,7 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
         title: stagedFile.projectName,
         projectName: stagedFile.projectName,
         fileName: stagedFile.fileName,
+        libraryFileName: archivedFileName,
         plateIndex: 1,
         plateName: plates.length > 1 ? `${plates.length} plates` : (plates[0]?.name || 'Plate 1'),
         plateGcodePath: slicedReady && stagedFile.fileName.toLowerCase().endsWith('.3mf')
@@ -315,11 +337,16 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
 
     persistQueue([...queue, ...newItems]);
     setStagedFile(null);
+    setStagedRawFile(null);
     if (showToast) {
       const dest = chosenPrinterId
         ? (printers.find(p => String(p.id) === String(chosenPrinterId))?.name || 'printer queue')
         : 'To Be Printed';
-      showToast(`Added ${newItems.length} ${newItems.length === 1 ? 'plate' : 'plates'} to ${dest}!`);
+      showToast(
+        archivedFileName
+          ? `Added ${newItems.length} ${newItems.length === 1 ? 'plate' : 'plates'} to ${dest} & saved to local library!`
+          : `Added ${newItems.length} ${newItems.length === 1 ? 'plate' : 'plates'} to ${dest}!`
+      );
     }
   };
 
@@ -597,11 +624,21 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
         : (parsed.totalHours > 0 ? Math.max(0.05, parseFloat(parsed.totalHours) || 0) : targetItem?.hours || 1);
       const nextPlateNum = matchedPlate?.index || 1;
 
+      let archivedFileName = targetItem?.libraryFileName || '';
+      const bridgePrefs = getLocalBridgePrefs();
+      if (bridgePrefs.token && bridgePrefs.autoSaveOnQueue) {
+        const saved = await saveFileToLocalBridge(file);
+        if (saved.ok && saved.data?.fileName) {
+          archivedFileName = saved.data.fileName;
+        }
+      }
+
       const nextQueue = queue.map(q =>
         q.id === targetId
           ? {
               ...q,
               fileName: parsed.fileName,
+              libraryFileName: archivedFileName,
               plateIndex: nextPlateNum,
               plateGcodePath: slicedReady && parsed.fileName.toLowerCase().endsWith('.3mf')
                 ? `Metadata/plate_${nextPlateNum}.gcode`
@@ -616,13 +653,26 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
       persistQueue(nextQueue);
       if (showToast) {
         showToast(
-          slicedReady
-            ? `Linked sliced file "${parsed.fileName}" (${formatHoursShort(nextHours)}) — bridge ready!`
-            : `Linked "${parsed.fileName}" (${formatHoursShort(nextHours)})`
+          archivedFileName
+            ? `Linked "${parsed.fileName}" (${formatHoursShort(nextHours)}) & saved to local library!`
+            : slicedReady
+              ? `Linked sliced file "${parsed.fileName}" (${formatHoursShort(nextHours)}) — bridge ready!`
+              : `Linked "${parsed.fileName}" (${formatHoursShort(nextHours)})`
         );
       }
     } catch (err) {
       if (showToast) showToast(err?.message || 'Could not read that 3D print file.');
+    }
+  };
+
+  const handleOpenInSlicer = async (item) => {
+    const targetName = item?.libraryFileName || item?.fileName;
+    if (!targetName) return;
+    const res = await openFileInSlicer(targetName);
+    if (res.ok) {
+      if (showToast) showToast(`Opening "${targetName}" in your slicer...`);
+    } else if (showToast) {
+      showToast(res.data?.error || res.error || 'Could not open file — check Local Print Bridge in Settings.');
     }
   };
 
@@ -661,8 +711,49 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
     persistQueue(nextQueue);
   };
 
-  const handleDeleteItem = (itemId) => {
-    persistQueue(queue.filter(q => q.id !== itemId));
+  const handleDeleteItem = async (itemId) => {
+    const targetItem = queue.find(q => q.id === itemId);
+    const nextQueue = queue.filter(q => q.id !== itemId);
+    persistQueue(nextQueue);
+
+    // If this was the LAST remaining queue/log item referencing a locally saved file, offer to delete it from disk
+    const libName = targetItem?.libraryFileName;
+    if (libName && bridgePaired) {
+      const stillReferenced = nextQueue.some(q => q.libraryFileName === libName);
+      if (
+        !stillReferenced &&
+        window.confirm(`No other queue or log items use "${libName}". Also delete it from your local library folder?`)
+      ) {
+        const res = await deleteFileFromLocalBridge(libName);
+        if (res.ok && showToast) {
+          showToast(`Deleted "${libName}" from local library folder.`);
+        } else if (!res.ok && showToast) {
+          showToast(res.data?.error || res.error || 'Could not delete local file.');
+        }
+      }
+    }
+  };
+
+  const handleDeleteLibraryFileOnly = async (item) => {
+    const libName = item?.libraryFileName;
+    if (!libName || !bridgePaired) return;
+    const otherRefs = queue.filter(q => q.id !== item.id && q.libraryFileName === libName);
+    const promptMsg = otherRefs.length > 0
+      ? `"${libName}" is also linked to ${otherRefs.length} other plate/log ${otherRefs.length === 1 ? 'entry' : 'entries'}. Delete it from your local library folder anyway?`
+      : `Delete "${libName}" from your local library folder? (Your Print Log entry will be kept.)`;
+    if (!window.confirm(promptMsg)) return;
+
+    const res = await deleteFileFromLocalBridge(libName);
+    if (!res.ok) {
+      if (showToast) showToast(res.data?.error || res.error || 'Could not delete local file.');
+      return;
+    }
+
+    const nextQueue = queue.map(q =>
+      q.libraryFileName === libName ? { ...q, libraryFileName: '' } : q
+    );
+    persistQueue(nextQueue);
+    if (showToast) showToast(`Deleted "${libName}" from local library folder.`);
   };
 
   const handleClearFinished = () => {
@@ -1275,6 +1366,9 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
           printers={printers}
           filaments={filaments}
           settings={settings}
+          bridgePaired={bridgePaired}
+          onOpenInSlicer={handleOpenInSlicer}
+          onDeleteLibraryFile={handleDeleteLibraryFileOnly}
           onToggleTrackWaste={(val) => updateSettings({ trackFilamentWaste: val })}
           onUpdateLogItem={handleUpdateLogItem}
           onRequeueToBacklog={handleRequeueToBacklog}
@@ -1413,6 +1507,16 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
                               >
                                 <Link2 size={10} /> {item.fileName ? 'Swap .3mf' : 'Link .gcode.3mf'}
                               </button>
+                              {bridgePaired && (item.libraryFileName || item.fileName) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenInSlicer(item)}
+                                  title="Open saved file in your local slicer"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-600 hover:text-white text-[10px] font-black transition-colors"
+                                >
+                                  <ExternalLink size={10} /> Open in Slicer
+                                </button>
+                              )}
                               {linkedEvent && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-black">
                                   <Calendar size={10} /> {linkedEvent.name} ({linkedEvent.date})
@@ -1441,6 +1545,12 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
                                 );
                               })}
                             </div>
+                            {item.notes && (
+                              <div className="inline-flex items-start gap-1.5 px-2 py-1 rounded-lg bg-amber-50/70 border border-amber-200/70 text-[10px] font-medium text-slate-700 mt-1">
+                                <MessageSquare size={10} className="text-amber-600 shrink-0 mt-0.5" />
+                                <span>{item.notes}</span>
+                              </div>
+                            )}
                           </div>
 
                           <button
@@ -1611,6 +1721,16 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
                               <Link2 size={10} /> {item.fileName ? 'Swap .3mf' : 'Link .gcode.3mf'}
                             </button>
                           )}
+                          {bridgePaired && (item.libraryFileName || item.fileName) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInSlicer(item)}
+                              title="Open saved file in your local slicer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-600 hover:text-white text-[10px] font-black transition-colors"
+                            >
+                              <ExternalLink size={10} /> Open in Slicer
+                            </button>
+                          )}
                           {linkedProduct && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">
                               <Box size={10} /> +{item.qty || 1} {linkedProduct.name}
@@ -1672,7 +1792,14 @@ const PrintQueueTab = ({ library, saveToDisk, showToast, session }) => {
                       />
                     )}
 
-                    {/* Filaments & Event Deadline */}
+                        {item.notes && (
+                          <div className="inline-flex items-start gap-1.5 px-2 py-1 rounded-lg bg-amber-50/70 border border-amber-200/70 text-[10px] font-medium text-slate-700">
+                            <MessageSquare size={10} className="text-amber-600 shrink-0 mt-0.5" />
+                            <span>{item.notes}</span>
+                          </div>
+                        )}
+
+                        {/* Filaments & Event Deadline */}
                     {((item.materials && item.materials.length > 0) || deadline) && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         {(item.materials || []).map((m, mIdx) => {

@@ -5,6 +5,7 @@ import Accordion from './Accordion';
 import SquareIntegration from './SquareIntegration';
 import AnnualSummaryModal from './AnnualSummaryModal';
 import CategoryManager from './CategoryManager';
+import LocalBridgeSettings from './LocalBridgeSettings';
 import { supabase } from '../supabaseClient';
 import { DEFAULT_MARKETPLACE_CHANNELS, getMarketplaceChannels } from '../utils/marketplaceFees';
 import generateUniqueId from '../utils/idGenerator';
@@ -700,6 +701,10 @@ const SettingsTab = ({ library, saveToDisk, history, session, tierLimits, onUpgr
 
         <Accordion title="Hardware Fleet">
           <HardwareFleet library={library} saveToDisk={saveToDisk} />
+        </Accordion>
+
+        <Accordion title="Local Print Bridge & File Library">
+          <LocalBridgeSettings library={library} />
         </Accordion>
 
         <Accordion title="Your Data">

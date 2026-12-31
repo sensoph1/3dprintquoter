@@ -36,16 +36,37 @@ const ensureNumber = (value, defaultValue = 0) => {
   return isNaN(num) ? defaultValue : num;
 };
 
+const getOffsetIsoDate = (daysOffset = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const getOffsetLocaleDate = (daysOffset = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
+};
+
+const getOffsetIsoTimestamp = (hoursOffset = 0) => {
+  return new Date(Date.now() + hoursOffset * 3600000).toISOString();
+};
+
 const DEFAULT_LIBRARY = {
   shopName: "My Studio",
   shopHourlyRate: 2.00,
   laborRate: 20.00,
   kwhRate: 0.12,
+  defaultShippingCost: 5.50,
   nextQuoteNo: 1004,
   filaments: [
-    { id: 1, name: "Matte PLA", colorName: "Black", price: 22, grams: 1000, color: "#1e293b" },
-    { id: 2, name: "PETG", colorName: "White", price: 28, grams: 1000, color: "#f8fafc" },
-    { id: 3, name: "Silk PLA", colorName: "Gold", price: 32, grams: 1000, color: "#eab308" }
+    { id: 1, brand: "Bambu Lab", name: "Matte PLA", colorName: "Charcoal Black", price: 22, grams: 1000, color: "#1e293b" },
+    { id: 2, brand: "Polymaker", name: "PETG", colorName: "Arctic White", price: 28, grams: 1000, color: "#f8fafc" },
+    { id: 3, brand: "eSUN", name: "Silk PLA", colorName: "Gold", price: 32, grams: 1000, color: "#eab308" },
+    { id: 4, brand: "Bambu Lab", name: "PLA Basic", colorName: "Crimson Red", price: 24, grams: 1000, color: "#dc2626" }
   ],
   printers: [
     { id: 1, name: "Bambu Lab X1C", watts: 350, cost: 1449, hoursOfLife: 5000 },
@@ -80,8 +101,8 @@ const DEFAULT_LIBRARY = {
     { id: 402, name: "Maker Market", date: "2025-01-25", location: "Community Center", boothFee: 75, otherCosts: 20, notes: "Shared table with friend" },
     { id: 403, name: "Holiday Pop-Up Shop", date: "2024-12-14", location: "Main Street Plaza", boothFee: 200, otherCosts: 60, notes: "Great foot traffic" },
     { id: 404, name: "Tech Meetup Vendor Fair", date: "2024-11-20", location: "Innovation Hub", boothFee: 50, otherCosts: 15, notes: "Mostly prototypes shown" },
-    { id: 405, name: "Spring Artisan Market", date: "2026-03-15", location: "Riverside Park", boothFee: 125, otherCosts: 30, notes: "Outdoor event - bring tent" },
-    { id: 406, name: "Local Flea Market", date: "2026-02-22", location: "Fairgrounds", boothFee: 40, otherCosts: 10, notes: "Monthly recurring event" }
+    { id: 405, name: "Weekend Maker Market", date: getOffsetIsoDate(4), status: "confirmed", location: "Riverside Pavilion", boothFee: 125, otherCosts: 30, notes: "Bring extra Phone Stands & Desk Nameplates" },
+    { id: 406, name: "Artisan Pop-Up Expo", date: getOffsetIsoDate(16), status: "applied", location: "Downtown Fairgrounds", boothFee: 85, otherCosts: 20, notes: "Outdoor booth - bring canopy & weights" }
   ],
   sales: [
     { id: "sale-501", date: "12/14/2024", itemName: "Phone Stand", quantity: 3, unitPrice: 12.50, total: 37.50, paymentMethod: "card", eventId: 403, inventoryId: 101, notes: "" },
@@ -91,9 +112,184 @@ const DEFAULT_LIBRARY = {
     { id: "sale-505", date: "1/18/2025", itemName: "Cable Organizer", quantity: 8, unitPrice: 4.00, total: 32.00, paymentMethod: "card", eventId: 401, inventoryId: 102, notes: "" },
     { id: "sale-506", date: "1/18/2025", itemName: "Desk Nameplate", quantity: 4, unitPrice: 18.00, total: 72.00, paymentMethod: "card", eventId: 401, inventoryId: 103, notes: "" },
     { id: "sale-507", date: "1/25/2025", itemName: "Phone Stand", quantity: 2, unitPrice: 12.50, total: 25.00, paymentMethod: "cash", eventId: 402, inventoryId: 101, notes: "" },
-    { id: "sale-508", date: "2/5/2025", itemName: "Custom Order", quantity: 1, unitPrice: 45.00, total: 45.00, paymentMethod: "card", eventId: null, inventoryId: null, notes: "Commission piece" }
+    { id: "sale-508", date: "2/5/2025", itemName: "Custom Order", quantity: 1, unitPrice: 45.00, total: 45.00, paymentMethod: "card", eventId: null, inventoryId: null, notes: "Commission piece" },
+    { id: "sale-509", date: getOffsetLocaleDate(-6), itemName: "Desk Nameplate", quantity: 2, unitPrice: 24.00, total: 48.00, paymentMethod: "online", channelId: "etsy", marketplaceFee: 5.01, shippingCharged: 0, shippingCost: 5.85, eventId: null, inventoryId: 103, notes: "Etsy free-shipping order" },
+    { id: "sale-510", date: getOffsetLocaleDate(-3), itemName: "Phone Stand", quantity: 3, unitPrice: 16.00, total: 48.00, paymentMethod: "online", channelId: "etsy", marketplaceFee: 5.42, shippingCharged: 6.00, shippingCost: 5.40, eventId: null, inventoryId: 101, notes: "Etsy buyer-paid shipping" },
+    { id: "sale-511", date: getOffsetLocaleDate(-1), itemName: "Cable Organizer", quantity: 4, unitPrice: 5.50, total: 22.00, paymentMethod: "online", channelId: "shopify", marketplaceFee: 0.94, shippingCharged: 4.50, shippingCost: 4.25, eventId: null, inventoryId: 102, notes: "Shopify storefront order" }
   ],
-  expenses: [],
+  expenses: [
+    { id: 601, date: getOffsetIsoDate(-14), description: "0.4mm Hardened Steel Nozzles (2pk)", category: "Tools & Maintenance", amount: 29.98, eventId: null, notes: "Spare nozzles for X1C & MK4" },
+    { id: 602, date: getOffsetIsoDate(-9), description: "Poly Mailers & Thermal Shipping Labels", category: "Packaging Supplies", amount: 24.50, eventId: null, notes: "Restock for Etsy orders" },
+    { id: 603, date: getOffsetIsoDate(-5), description: "99% Isopropyl Alcohol & Bed Adhesive", category: "Tools & Maintenance", amount: 16.75, eventId: null, notes: "PEI plate cleaning" },
+    { id: 604, date: getOffsetIsoDate(-2), description: "Canopy Tent Sandbag Weights", category: "Event & Booth Fees", amount: 38.00, eventId: 406, notes: "Required for outdoor fairgrounds" }
+  ],
+  printQueue: [
+    {
+      id: 701,
+      title: "Phone Stand Batch — Plate 1",
+      projectName: "Phone Stand Batch",
+      fileName: "phone_stand_v3.gcode.3mf",
+      plateIndex: 1,
+      plateName: "Plate 1",
+      plateGcodePath: "Metadata/plate_1.gcode",
+      isSlicedGcode: true,
+      hours: 3.5,
+      qty: 4,
+      printerId: 1,
+      materials: [{ filamentId: 1, grams: 165 }],
+      status: "printing",
+      eventId: 405,
+      inventoryId: 101,
+      accuracy: "exact",
+      notes: "",
+      createdAt: getOffsetIsoTimestamp(-3),
+      startedAt: getOffsetIsoTimestamp(-1.2),
+      completedAt: null,
+      externalJobId: null
+    },
+    {
+      id: 702,
+      title: "Desk Nameplate Batch — Plate 2",
+      projectName: "Desk Nameplate Batch",
+      fileName: "desk_nameplate_batch.gcode.3mf",
+      plateIndex: 2,
+      plateName: "Plate 2",
+      plateGcodePath: "Metadata/plate_2.gcode",
+      isSlicedGcode: true,
+      hours: 4.25,
+      qty: 3,
+      printerId: 1,
+      materials: [{ filamentId: 1, grams: 110 }, { filamentId: 3, grams: 48 }],
+      status: "queued",
+      eventId: 405,
+      inventoryId: 103,
+      accuracy: "exact",
+      notes: "Use 5mm brim — corner lifted on Plate 1 without brim",
+      createdAt: getOffsetIsoTimestamp(-2),
+      startedAt: null,
+      completedAt: null,
+      externalJobId: null
+    },
+    {
+      id: 703,
+      title: "Flexi Keychains — 12pk",
+      projectName: "Flexi Keychains",
+      fileName: "flexi_keychains_12pk.gcode.3mf",
+      plateIndex: 1,
+      plateName: "Plate 1",
+      plateGcodePath: "Metadata/plate_1.gcode",
+      isSlicedGcode: true,
+      hours: 2.75,
+      qty: 12,
+      printerId: 2,
+      materials: [{ filamentId: 4, grams: 96 }, { filamentId: 2, grams: 24 }],
+      status: "queued",
+      eventId: 405,
+      inventoryId: null,
+      accuracy: "exact",
+      notes: "",
+      createdAt: getOffsetIsoTimestamp(-2),
+      startedAt: null,
+      completedAt: null,
+      externalJobId: null
+    },
+    {
+      id: 704,
+      title: "Cable Organizer — 6pk Plate",
+      projectName: "Cable Organizer",
+      fileName: "cable_organizer_6pk.gcode.3mf",
+      plateIndex: 1,
+      plateName: "Plate 1",
+      plateGcodePath: "Metadata/plate_1.gcode",
+      isSlicedGcode: true,
+      hours: 1.5,
+      qty: 6,
+      printerId: null,
+      materials: [{ filamentId: 2, grams: 72 }],
+      status: "queued",
+      eventId: 405,
+      inventoryId: 102,
+      accuracy: "exact",
+      notes: "Great quick daytime filler print",
+      createdAt: getOffsetIsoTimestamp(-1),
+      startedAt: null,
+      completedAt: null,
+      externalJobId: null
+    },
+    {
+      id: 705,
+      title: "Crystal Dragon Display — Overnight",
+      projectName: "Crystal Dragon Display",
+      fileName: "crystal_dragon_v2.3mf",
+      plateIndex: 1,
+      plateName: "Plate 1",
+      plateGcodePath: "",
+      isSlicedGcode: false,
+      hours: 9.5,
+      qty: 1,
+      printerId: null,
+      materials: [{ filamentId: 3, grams: 240 }],
+      status: "queued",
+      eventId: 406,
+      inventoryId: null,
+      accuracy: "estimated",
+      notes: "Best run overnight at 10 PM",
+      createdAt: getOffsetIsoTimestamp(-1),
+      startedAt: null,
+      completedAt: null,
+      externalJobId: null
+    },
+    {
+      id: 706,
+      title: "Phone Stand Batch — Plate 0",
+      projectName: "Phone Stand Batch",
+      fileName: "phone_stand_v3.gcode.3mf",
+      plateIndex: 1,
+      plateName: "Plate 1",
+      plateGcodePath: "Metadata/plate_1.gcode",
+      isSlicedGcode: true,
+      hours: 3.5,
+      actualHours: 3.6,
+      qty: 4,
+      printerId: 1,
+      materials: [{ filamentId: 1, grams: 165 }],
+      status: "completed",
+      eventId: 405,
+      inventoryId: 101,
+      accuracy: "exact",
+      notes: "Clean finish on 0.2mm standard profile",
+      createdAt: getOffsetIsoTimestamp(-28),
+      startedAt: getOffsetIsoTimestamp(-26),
+      completedAt: getOffsetIsoTimestamp(-22.4),
+      externalJobId: null
+    },
+    {
+      id: 707,
+      title: "Desk Nameplate Batch — Plate 1",
+      projectName: "Desk Nameplate Batch",
+      fileName: "desk_nameplate_batch.gcode.3mf",
+      plateIndex: 1,
+      plateName: "Plate 1",
+      plateGcodePath: "Metadata/plate_1.gcode",
+      isSlicedGcode: true,
+      hours: 4.0,
+      actualHours: 1.4,
+      qty: 3,
+      printerId: 1,
+      materials: [{ filamentId: 1, grams: 110 }, { filamentId: 3, grams: 48 }],
+      status: "failed",
+      failedAtPct: 35,
+      failureReason: "Bed Adhesion",
+      eventId: 405,
+      inventoryId: 103,
+      accuracy: "exact",
+      notes: "Corner lifted — wash PEI plate and add 5mm brim next run",
+      createdAt: getOffsetIsoTimestamp(-18),
+      startedAt: getOffsetIsoTimestamp(-16),
+      completedAt: getOffsetIsoTimestamp(-14.6),
+      externalJobId: null
+    }
+  ],
   rounding: 1
 };
 
@@ -963,6 +1159,7 @@ const App = () => {
               events: [],
               sales: [],
               expenses: [],
+              printQueue: [],
             };
             const freshHistory = [];
             setLibrary(freshLibrary);

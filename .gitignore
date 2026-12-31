@@ -32,4 +32,5 @@ supabase/.temp/
 # Local Bambu LAN Bridge secrets & dependencies
 bridge/.env
 bridge/printers.json
+bridge/local-config.json
 bridge/node_modules/

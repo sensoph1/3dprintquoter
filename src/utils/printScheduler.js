@@ -706,6 +706,7 @@ export const formatPrintLogCSV = (logItems = [], printers = [], filaments = [], 
     'Qty',
     'Filament Grams',
     'Failure Reason',
+    'Notes',
     ...(includeWaste ? ['Failed At %', 'Wasted Grams', 'Wasted Cost'] : []),
   ];
 
@@ -728,6 +729,7 @@ export const formatPrintLogCSV = (logItems = [], printers = [], filaments = [], 
       item.qty || 1,
       totalGrams,
       item.status === 'failed' ? (item.failureReason || '') : '',
+      item.notes || '',
       ...(includeWaste ? [item.status === 'failed' ? `${pct}%` : '', wastedG, wastedC.toFixed(2)] : []),
     ].map(esc).join(',');
   });

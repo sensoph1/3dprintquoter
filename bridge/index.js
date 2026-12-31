@@ -10,6 +10,7 @@ import {
   mergeBambuReport,
   toSupabaseRow,
 } from './bambuParser.js';
+import { startLocalFileServer } from './localServer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '.env') });
@@ -28,8 +29,14 @@ const BRIDGE_EMAIL = process.env.BRIDGE_EMAIL;
 const BRIDGE_PASSWORD = process.env.BRIDGE_PASSWORD;
 const SYNC_INTERVAL_MS = Math.max(5000, Number(process.env.SYNC_INTERVAL_MS) || 15000);
 const IDLE_SYNC_INTERVAL_MS = Math.max(15000, Number(process.env.IDLE_SYNC_INTERVAL_MS) || 60000);
+const LOCAL_BRIDGE_PORT = Number(process.env.LOCAL_BRIDGE_PORT) || 4789;
+const EXTRA_ALLOWED_ORIGINS = String(process.env.BRIDGE_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
 
 const printersPath = path.join(__dirname, 'printers.json');
+const localConfigPath = path.join(__dirname, 'local-config.json');
 
 const log = (prefix, ...args) => {
   const ts = new Date().toLocaleTimeString([], { hour12: false });
@@ -240,8 +247,13 @@ const connectPrinter = async (cfg) => {
   activeClients.push({ client, refreshTimer, key: state.printerKey });
 };
 
+let localServer = null;
+
 const shutdown = async (signal) => {
   log('BRIDGE', `Received ${signal} — marking printers offline and exiting...`);
+  if (localServer) {
+    localServer.close();
+  }
   for (const entry of activeClients) {
     clearInterval(entry.refreshTimer);
     const st = states.get(entry.key);
@@ -257,6 +269,13 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 const main = async () => {
+  localServer = startLocalFileServer({
+    configPath: localConfigPath,
+    port: LOCAL_BRIDGE_PORT,
+    extraOrigins: EXTRA_ALLOWED_ORIGINS,
+    log,
+  });
+
   log('BRIDGE', `Starting 3DPrintCompanion Bambu LAN Bridge for ${printerConfigs.length} printer(s)...`);
   await signInToSupabase();
   for (const cfg of printerConfigs) {

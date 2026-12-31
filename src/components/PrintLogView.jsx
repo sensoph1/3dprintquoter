@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2, XCircle, RotateCcw, Trash2, Download, Printer,
-  FileBox, Clock, Search, AlertTriangle
+  FileBox, Clock, Search, AlertTriangle, ExternalLink, MessageSquare, Check, X, FileX2
 } from 'lucide-react';
 import {
   FAILURE_REASONS,
@@ -18,6 +18,9 @@ const PrintLogView = ({
   printers = [],
   filaments = [],
   settings,
+  bridgePaired = false,
+  onOpenInSlicer,
+  onDeleteLibraryFile,
   onToggleTrackWaste,
   onUpdateLogItem,
   onRequeueToBacklog,
@@ -27,6 +30,8 @@ const PrintLogView = ({
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'completed' | 'failed'
   const [printerFilter, setPrinterFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const [editingNoteId, setEditingNoteId] = useState(null);
+  const [noteDraft, setNoteDraft] = useState('');
 
   const trackWaste = Boolean(settings?.trackFilamentWaste);
   const logStats = computePrintLogStats(queue, printers, filaments);
@@ -36,11 +41,22 @@ const PrintLogView = ({
     if (printerFilter !== 'all' && String(item.printerId ?? '') !== String(printerFilter)) return false;
     if (searchTerm.trim()) {
       const q = searchTerm.trim().toLowerCase();
-      const hay = `${item.title || ''} ${item.fileName || ''} ${item.failureReason || ''}`.toLowerCase();
+      const hay = `${item.title || ''} ${item.fileName || ''} ${item.failureReason || ''} ${item.notes || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
+
+  const startEditNote = (item) => {
+    setEditingNoteId(item.id);
+    setNoteDraft(item.notes || '');
+  };
+
+  const saveNote = (itemId) => {
+    onUpdateLogItem(itemId, { notes: noteDraft.trim() });
+    setEditingNoteId(null);
+    setNoteDraft('');
+  };
 
   const handleExportCSV = () => {
     const csv = formatPrintLogCSV(filteredItems, printers, filaments, trackWaste);
@@ -153,7 +169,7 @@ const PrintLogView = ({
             <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search title, .3mf, reason..."
+              placeholder="Search title, .3mf, reason, notes..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full !h-9 !pl-8 !pr-3 !py-0 !text-xs !rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-700"
@@ -309,8 +325,19 @@ const PrintLogView = ({
                             }`}
                           >
                             <FileBox size={10} className={slicedReady ? 'text-emerald-600 shrink-0' : 'text-slate-400 shrink-0'} />
-                            {item.fileName}
+                            <span className="truncate">{item.libraryFileName || item.fileName}</span>
                           </span>
+                        )}
+
+                        {bridgePaired && onDeleteLibraryFile && item.libraryFileName && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteLibraryFile(item)}
+                            title={`Delete "${item.libraryFileName}" from local library folder (keeps log entry)`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-400 hover:border-red-300 hover:text-red-600 text-[10px] font-bold transition-colors"
+                          >
+                            <FileX2 size={10} /> Delete File
+                          </button>
                         )}
 
                         {isFailed && (
@@ -346,11 +373,75 @@ const PrintLogView = ({
                             <span>% ({wastedGrams}g • ${wastedCost.toFixed(2)})</span>
                           </span>
                         )}
+
+                        {editingNoteId !== item.id && !item.notes && (
+                          <button
+                            type="button"
+                            onClick={() => startEditNote(item)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-dashed border-slate-300 text-slate-400 hover:border-blue-400 hover:text-blue-600 text-[10px] font-bold transition-colors"
+                          >
+                            <MessageSquare size={10} /> + Add note
+                          </button>
+                        )}
                       </div>
+
+                      {/* INLINE PRINT NOTES */}
+                      {editingNoteId === item.id ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            saveNote(item.id);
+                          }}
+                          className="flex flex-wrap items-center gap-1.5 pt-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={noteDraft}
+                            onChange={(e) => setNoteDraft(e.target.value)}
+                            placeholder='e.g. "Good print — needed 5mm brim & glue stick"'
+                            className="flex-1 min-w-[200px] !h-8 !px-2.5 !py-0 !text-xs !rounded-lg bg-white border border-blue-300 font-medium text-slate-700"
+                          />
+                          <button
+                            type="submit"
+                            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-[10px] font-black uppercase tracking-wider"
+                          >
+                            <Check size={11} /> Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setEditingNoteId(null); setNoteDraft(''); }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                            title="Cancel"
+                          >
+                            <X size={13} />
+                          </button>
+                        </form>
+                      ) : item.notes ? (
+                        <button
+                          type="button"
+                          onClick={() => startEditNote(item)}
+                          title="Click to edit note"
+                          className="mt-1 inline-flex items-start gap-1.5 text-left px-2.5 py-1 rounded-lg bg-amber-50/70 border border-amber-200/70 text-[11px] font-medium text-slate-700 hover:border-amber-400 transition-colors"
+                        >
+                          <MessageSquare size={11} className="text-amber-600 shrink-0 mt-0.5" />
+                          <span>{item.notes}</span>
+                        </button>
+                      ) : null}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 self-end md:self-center">
+                    {bridgePaired && onOpenInSlicer && (item.libraryFileName || item.fileName) && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenInSlicer(item)}
+                        title="Open saved file in your local slicer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 text-white hover:bg-blue-700 text-[10px] font-black uppercase tracking-wider transition-colors"
+                      >
+                        <ExternalLink size={11} /> Open in Slicer
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onRequeueToBacklog(item)}
